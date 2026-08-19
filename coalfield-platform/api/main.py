@@ -16,6 +16,7 @@ can interrogate is a liability in an enforcement context, not a feature.
 import datetime as dt
 import json
 import os
+import sys
 from contextlib import contextmanager
 from decimal import Decimal
 from typing import Optional
@@ -1216,7 +1217,24 @@ import ogc
 import volumetry as vol
 import notices
 import worklist
-import watch
+
+# watch.py is the odd one out: it lives in data/ rather than api/, because it
+# is a polling script with its own CLI that happens to expose two functions
+# both backends call. Everything else shared sits in api/ and resolves because
+# uvicorn is started with --app-dir api.
+#
+# So this reaches the other way, exactly as data/preview_server.py reaches up
+# into api/ for the six modules above. One copy of each shared module and no
+# drift, which is the whole point of the arrangement.
+#
+# Without this, `import watch` raises ModuleNotFoundError at import time and
+# the entire API fails to start. It went unnoticed for a long while: the
+# preview harness runs from data/, where watch.py is simply a sibling, so the
+# only way to see it is to start the real app the way a deployment does.
+sys.path.insert(0, os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data"))
+
+import watch  # noqa: E402
 
 # Hard constraints come off the available area. Forest does not - a Stage-II
 # diversion under the Forest (Conservation) Act can be obtained, so it is

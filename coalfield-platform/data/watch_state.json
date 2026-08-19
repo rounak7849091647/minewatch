@@ -2,66 +2,508 @@
  "areas": {
   "talcher": {
    "sentinel-2-l2a": {
-    "latest_datetime": "2026-08-09T05:02:52.681000+00:00",
-    "latest_scene": "S2C_45QTD_20260809_0_L2A",
-    "checked_at": "2026-08-11T10:21:54"
+    "latest_datetime": "2026-08-14T05:02:50.769000+00:00",
+    "latest_scene": "S2B_45QTD_20260814_0_L2A",
+    "checked_at": "2026-08-19T09:27:52"
    },
    "sentinel-1-rtc": {
     "latest_datetime": "2026-08-07T00:12:53.956974+00:00",
     "latest_scene": "S1D_IW_GRDH_1SDV_20260807T001241_20260807T001306_004012_0074B7_rtc",
-    "checked_at": "2026-08-11T10:21:56"
+    "checked_at": "2026-08-19T09:27:54"
    }
   },
   "ib-valley": {
    "sentinel-2-l2a": {
-    "latest_datetime": "2026-08-09T05:02:43.901000+00:00",
-    "latest_scene": "S2C_44QQK_20260809_0_L2A",
-    "checked_at": "2026-08-11T10:21:58"
+    "latest_datetime": "2026-08-17T05:12:35.125000+00:00",
+    "latest_scene": "S2B_44QQK_20260817_0_L2A",
+    "checked_at": "2026-08-19T09:27:57"
    },
    "sentinel-1-rtc": {
-    "latest_datetime": "2026-07-31T00:20:35.938809+00:00",
-    "latest_scene": "S1D_IW_GRDH_1SDV_20260731T002023_20260731T002048_003910_007127_rtc",
-    "checked_at": "2026-08-11T10:21:59"
+    "latest_datetime": "2026-08-12T00:20:36.517247+00:00",
+    "latest_scene": "S1D_IW_GRDH_1SDV_20260812T002024_20260812T002049_004085_007738_rtc",
+    "checked_at": "2026-08-19T09:27:59"
    }
   },
   "joda": {
    "sentinel-2-l2a": {
-    "latest_datetime": "2026-08-09T05:02:34.783000+00:00",
-    "latest_scene": "S2C_45QUE_20260809_0_L2A",
-    "checked_at": "2026-08-11T10:22:00"
+    "latest_datetime": "2026-08-14T05:02:32.894000+00:00",
+    "latest_scene": "S2B_45QUE_20260814_0_L2A",
+    "checked_at": "2026-08-19T09:28:01"
    },
    "sentinel-1-rtc": {
-    "latest_datetime": "2026-08-07T00:12:28.956807+00:00",
-    "latest_scene": "S1D_IW_GRDH_1SDV_20260807T001216_20260807T001241_004012_0074B7_rtc",
-    "checked_at": "2026-08-11T10:22:02"
+    "latest_datetime": "2026-08-16T12:20:13.557284+00:00",
+    "latest_scene": "S1D_IW_GRDH_1SDV_20260816T122001_20260816T122026_004151_007980_rtc",
+    "checked_at": "2026-08-19T09:28:02"
    }
   },
   "mangampet": {
    "sentinel-2-l2a": {
-    "latest_datetime": "2026-08-10T05:24:59.183000+00:00",
-    "latest_scene": "S2B_44PKA_20260810_0_L2A",
-    "checked_at": "2026-08-11T10:22:05"
+    "latest_datetime": "2026-08-17T05:25:15.595000+00:00",
+    "latest_scene": "S2A_44PKA_20260817_0_L2A",
+    "checked_at": "2026-08-19T09:28:06"
    },
    "sentinel-1-rtc": {
-    "latest_datetime": "2026-08-05T00:31:12.255718+00:00",
-    "latest_scene": "S1D_IW_GRDH_1SDV_20260805T003059_20260805T003124_003983_0073B9_rtc",
-    "checked_at": "2026-08-11T10:22:06"
+    "latest_datetime": "2026-08-17T00:31:12.815012+00:00",
+    "latest_scene": "S1D_IW_GRDH_1SDV_20260817T003100_20260817T003125_004158_0079BF_rtc",
+    "checked_at": "2026-08-19T09:28:07"
    }
   },
   "ramagundam": {
    "sentinel-2-l2a": {
-    "latest_datetime": "2026-08-10T05:23:43.544000+00:00",
-    "latest_scene": "S2B_44QLF_20260810_0_L2A",
-    "checked_at": "2026-08-11T10:22:07"
+    "latest_datetime": "2026-08-17T05:23:59.952000+00:00",
+    "latest_scene": "S2A_44QLF_20260817_0_L2A",
+    "checked_at": "2026-08-19T09:28:09"
    },
    "sentinel-1-rtc": {
-    "latest_datetime": "2026-08-10T00:38:03.739881+00:00",
-    "latest_scene": "S1D_IW_GRDH_1SDV_20260810T003751_20260810T003816_004056_007638_rtc",
-    "checked_at": "2026-08-11T10:22:09"
+    "latest_datetime": "2026-08-17T00:29:57.814940+00:00",
+    "latest_scene": "S1D_IW_GRDH_1SDV_20260817T002945_20260817T003010_004158_0079BF_rtc",
+    "checked_at": "2026-08-19T09:28:10"
    }
   }
  },
  "events": [
+  {
+   "area": "talcher",
+   "area_name": "Talcher Coalfield",
+   "collection": "sentinel-2-l2a",
+   "sensor": "Sentinel-2 L2A",
+   "scene_id": "S2B_45QTD_20260814_0_L2A",
+   "acquired": "2026-08-14T05:02:50",
+   "age_hours": 124.4,
+   "cloud_pct": 99.96,
+   "usable": false,
+   "why_not": "cloud 100% exceeds the 20% ceiling for change detection",
+   "seen_at": "2026-08-19T09:25:36"
+  },
+  {
+   "area": "talcher",
+   "area_name": "Talcher Coalfield",
+   "collection": "sentinel-2-l2a",
+   "sensor": "Sentinel-2 L2A",
+   "scene_id": "S2B_45QUD_20260814_0_L2A",
+   "acquired": "2026-08-14T05:02:47",
+   "age_hours": 124.4,
+   "cloud_pct": 99.28,
+   "usable": false,
+   "why_not": "cloud 99% exceeds the 20% ceiling for change detection",
+   "seen_at": "2026-08-19T09:25:36"
+  },
+  {
+   "area": "talcher",
+   "area_name": "Talcher Coalfield",
+   "collection": "sentinel-2-l2a",
+   "sensor": "Sentinel-2 L2A",
+   "scene_id": "S2A_45QTD_20260811_1_L2A",
+   "acquired": "2026-08-11T05:03:14",
+   "age_hours": 196.4,
+   "cloud_pct": 81.84,
+   "usable": false,
+   "why_not": "cloud 82% exceeds the 20% ceiling for change detection",
+   "seen_at": "2026-08-19T09:25:36"
+  },
+  {
+   "area": "talcher",
+   "area_name": "Talcher Coalfield",
+   "collection": "sentinel-2-l2a",
+   "sensor": "Sentinel-2 L2A",
+   "scene_id": "S2A_45QUD_20260811_1_L2A",
+   "acquired": "2026-08-11T05:03:13",
+   "age_hours": 196.4,
+   "cloud_pct": 88.75,
+   "usable": false,
+   "why_not": "cloud 89% exceeds the 20% ceiling for change detection",
+   "seen_at": "2026-08-19T09:25:36"
+  },
+  {
+   "area": "talcher",
+   "area_name": "Talcher Coalfield",
+   "collection": "sentinel-2-l2a",
+   "sensor": "Sentinel-2 L2A",
+   "scene_id": "S2A_45QTD_20260811_0_L2A",
+   "acquired": "2026-08-11T05:03:07",
+   "age_hours": 196.4,
+   "cloud_pct": 84.0,
+   "usable": false,
+   "why_not": "cloud 84% exceeds the 20% ceiling for change detection",
+   "seen_at": "2026-08-19T09:25:36"
+  },
+  {
+   "area": "talcher",
+   "area_name": "Talcher Coalfield",
+   "collection": "sentinel-2-l2a",
+   "sensor": "Sentinel-2 L2A",
+   "scene_id": "S2A_45QUD_20260811_0_L2A",
+   "acquired": "2026-08-11T05:03:05",
+   "age_hours": 196.4,
+   "cloud_pct": 86.32,
+   "usable": false,
+   "why_not": "cloud 86% exceeds the 20% ceiling for change detection",
+   "seen_at": "2026-08-19T09:25:36"
+  },
+  {
+   "area": "ib-valley",
+   "area_name": "Ib Valley Coalfield",
+   "collection": "sentinel-2-l2a",
+   "sensor": "Sentinel-2 L2A",
+   "scene_id": "S2B_44QQK_20260817_0_L2A",
+   "acquired": "2026-08-17T05:12:35",
+   "age_hours": 52.2,
+   "cloud_pct": 100,
+   "usable": false,
+   "why_not": "cloud 100% exceeds the 20% ceiling for change detection",
+   "seen_at": "2026-08-19T09:25:43"
+  },
+  {
+   "area": "ib-valley",
+   "area_name": "Ib Valley Coalfield",
+   "collection": "sentinel-2-l2a",
+   "sensor": "Sentinel-2 L2A",
+   "scene_id": "S2B_44QRK_20260817_0_L2A",
+   "acquired": "2026-08-17T05:12:31",
+   "age_hours": 52.2,
+   "cloud_pct": 100,
+   "usable": false,
+   "why_not": "cloud 100% exceeds the 20% ceiling for change detection",
+   "seen_at": "2026-08-19T09:25:43"
+  },
+  {
+   "area": "ib-valley",
+   "area_name": "Ib Valley Coalfield",
+   "collection": "sentinel-2-l2a",
+   "sensor": "Sentinel-2 L2A",
+   "scene_id": "S2B_45QTE_20260817_0_L2A",
+   "acquired": "2026-08-17T05:12:29",
+   "age_hours": 52.2,
+   "cloud_pct": 100,
+   "usable": false,
+   "why_not": "cloud 100% exceeds the 20% ceiling for change detection",
+   "seen_at": "2026-08-19T09:25:43"
+  },
+  {
+   "area": "ib-valley",
+   "area_name": "Ib Valley Coalfield",
+   "collection": "sentinel-2-l2a",
+   "sensor": "Sentinel-2 L2A",
+   "scene_id": "S2B_44QQK_20260814_0_L2A",
+   "acquired": "2026-08-14T05:02:42",
+   "age_hours": 124.4,
+   "cloud_pct": 100,
+   "usable": false,
+   "why_not": "cloud 100% exceeds the 20% ceiling for change detection",
+   "seen_at": "2026-08-19T09:25:43"
+  },
+  {
+   "area": "ib-valley",
+   "area_name": "Ib Valley Coalfield",
+   "collection": "sentinel-2-l2a",
+   "sensor": "Sentinel-2 L2A",
+   "scene_id": "S2B_44QRK_20260814_0_L2A",
+   "acquired": "2026-08-14T05:02:37",
+   "age_hours": 124.4,
+   "cloud_pct": 99.33,
+   "usable": false,
+   "why_not": "cloud 99% exceeds the 20% ceiling for change detection",
+   "seen_at": "2026-08-19T09:25:43"
+  },
+  {
+   "area": "ib-valley",
+   "area_name": "Ib Valley Coalfield",
+   "collection": "sentinel-2-l2a",
+   "sensor": "Sentinel-2 L2A",
+   "scene_id": "S2B_45QTE_20260814_0_L2A",
+   "acquired": "2026-08-14T05:02:36",
+   "age_hours": 124.4,
+   "cloud_pct": 99.14,
+   "usable": false,
+   "why_not": "cloud 99% exceeds the 20% ceiling for change detection",
+   "seen_at": "2026-08-19T09:25:43"
+  },
+  {
+   "area": "ib-valley",
+   "area_name": "Ib Valley Coalfield",
+   "collection": "sentinel-2-l2a",
+   "sensor": "Sentinel-2 L2A",
+   "scene_id": "S2C_44QQK_20260812_0_L2A",
+   "acquired": "2026-08-12T05:12:37",
+   "age_hours": 172.2,
+   "cloud_pct": 64.95,
+   "usable": false,
+   "why_not": "cloud 65% exceeds the 20% ceiling for change detection",
+   "seen_at": "2026-08-19T09:25:43"
+  },
+  {
+   "area": "ib-valley",
+   "area_name": "Ib Valley Coalfield",
+   "collection": "sentinel-2-l2a",
+   "sensor": "Sentinel-2 L2A",
+   "scene_id": "S2C_44QRK_20260812_0_L2A",
+   "acquired": "2026-08-12T05:12:33",
+   "age_hours": 172.2,
+   "cloud_pct": 77.4,
+   "usable": false,
+   "why_not": "cloud 77% exceeds the 20% ceiling for change detection",
+   "seen_at": "2026-08-19T09:25:43"
+  },
+  {
+   "area": "ib-valley",
+   "area_name": "Ib Valley Coalfield",
+   "collection": "sentinel-2-l2a",
+   "sensor": "Sentinel-2 L2A",
+   "scene_id": "S2C_45QTE_20260812_0_L2A",
+   "acquired": "2026-08-12T05:12:31",
+   "age_hours": 172.2,
+   "cloud_pct": 78.24,
+   "usable": false,
+   "why_not": "cloud 78% exceeds the 20% ceiling for change detection",
+   "seen_at": "2026-08-19T09:25:43"
+  },
+  {
+   "area": "ib-valley",
+   "area_name": "Ib Valley Coalfield",
+   "collection": "sentinel-2-l2a",
+   "sensor": "Sentinel-2 L2A",
+   "scene_id": "S2A_44QQK_20260811_0_L2A",
+   "acquired": "2026-08-11T05:03:00",
+   "age_hours": 196.4,
+   "cloud_pct": 99.56,
+   "usable": false,
+   "why_not": "cloud 100% exceeds the 20% ceiling for change detection",
+   "seen_at": "2026-08-19T09:25:43"
+  },
+  {
+   "area": "ib-valley",
+   "area_name": "Ib Valley Coalfield",
+   "collection": "sentinel-2-l2a",
+   "sensor": "Sentinel-2 L2A",
+   "scene_id": "S2A_44QRK_20260811_0_L2A",
+   "acquired": "2026-08-11T05:02:55",
+   "age_hours": 196.4,
+   "cloud_pct": 93.93,
+   "usable": false,
+   "why_not": "cloud 94% exceeds the 20% ceiling for change detection",
+   "seen_at": "2026-08-19T09:25:43"
+  },
+  {
+   "area": "ib-valley",
+   "area_name": "Ib Valley Coalfield",
+   "collection": "sentinel-2-l2a",
+   "sensor": "Sentinel-2 L2A",
+   "scene_id": "S2A_45QTE_20260811_0_L2A",
+   "acquired": "2026-08-11T05:02:54",
+   "age_hours": 196.4,
+   "cloud_pct": 93.1,
+   "usable": false,
+   "why_not": "cloud 93% exceeds the 20% ceiling for change detection",
+   "seen_at": "2026-08-19T09:25:43"
+  },
+  {
+   "area": "ib-valley",
+   "area_name": "Ib Valley Coalfield",
+   "collection": "sentinel-1-rtc",
+   "sensor": "Sentinel-1 RTC",
+   "scene_id": "S1D_IW_GRDH_1SDV_20260812T002024_20260812T002049_004085_007738_rtc",
+   "acquired": "2026-08-12T00:20:36",
+   "age_hours": 177.1,
+   "cloud_pct": null,
+   "usable": true,
+   "why_not": null,
+   "seen_at": "2026-08-19T09:25:45"
+  },
+  {
+   "area": "joda",
+   "area_name": "Joda-Barbil Iron Ore Belt",
+   "collection": "sentinel-2-l2a",
+   "sensor": "Sentinel-2 L2A",
+   "scene_id": "S2B_45QUE_20260814_0_L2A",
+   "acquired": "2026-08-14T05:02:32",
+   "age_hours": 124.4,
+   "cloud_pct": 92.84,
+   "usable": false,
+   "why_not": "cloud 93% exceeds the 20% ceiling for change detection",
+   "seen_at": "2026-08-19T09:25:48"
+  },
+  {
+   "area": "joda",
+   "area_name": "Joda-Barbil Iron Ore Belt",
+   "collection": "sentinel-2-l2a",
+   "sensor": "Sentinel-2 L2A",
+   "scene_id": "S2A_45QUE_20260811_0_L2A",
+   "acquired": "2026-08-11T05:02:51",
+   "age_hours": 196.4,
+   "cloud_pct": 84.21,
+   "usable": false,
+   "why_not": "cloud 84% exceeds the 20% ceiling for change detection",
+   "seen_at": "2026-08-19T09:25:48"
+  },
+  {
+   "area": "joda",
+   "area_name": "Joda-Barbil Iron Ore Belt",
+   "collection": "sentinel-1-rtc",
+   "sensor": "Sentinel-1 RTC",
+   "scene_id": "S1D_IW_GRDH_1SDV_20260816T122001_20260816T122026_004151_007980_rtc",
+   "acquired": "2026-08-16T12:20:13",
+   "age_hours": 69.1,
+   "cloud_pct": null,
+   "usable": true,
+   "why_not": null,
+   "seen_at": "2026-08-19T09:25:49"
+  },
+  {
+   "area": "mangampet",
+   "area_name": "Mangampet Barytes",
+   "collection": "sentinel-2-l2a",
+   "sensor": "Sentinel-2 L2A",
+   "scene_id": "S2A_44PKA_20260817_0_L2A",
+   "acquired": "2026-08-17T05:25:15",
+   "age_hours": 52.0,
+   "cloud_pct": 100,
+   "usable": false,
+   "why_not": "cloud 100% exceeds the 20% ceiling for change detection",
+   "seen_at": "2026-08-19T09:25:53"
+  },
+  {
+   "area": "mangampet",
+   "area_name": "Mangampet Barytes",
+   "collection": "sentinel-2-l2a",
+   "sensor": "Sentinel-2 L2A",
+   "scene_id": "S2A_44PLA_20260817_1_L2A",
+   "acquired": "2026-08-17T05:25:11",
+   "age_hours": 52.0,
+   "cloud_pct": 100.0,
+   "usable": false,
+   "why_not": "cloud 100% exceeds the 20% ceiling for change detection",
+   "seen_at": "2026-08-19T09:25:53"
+  },
+  {
+   "area": "mangampet",
+   "area_name": "Mangampet Barytes",
+   "collection": "sentinel-2-l2a",
+   "sensor": "Sentinel-2 L2A",
+   "scene_id": "S2A_44PKB_20260817_0_L2A",
+   "acquired": "2026-08-17T05:25:01",
+   "age_hours": 52.0,
+   "cloud_pct": 100.0,
+   "usable": false,
+   "why_not": "cloud 100% exceeds the 20% ceiling for change detection",
+   "seen_at": "2026-08-19T09:25:53"
+  },
+  {
+   "area": "mangampet",
+   "area_name": "Mangampet Barytes",
+   "collection": "sentinel-2-l2a",
+   "sensor": "Sentinel-2 L2A",
+   "scene_id": "S2A_44PLB_20260817_1_L2A",
+   "acquired": "2026-08-17T05:24:57",
+   "age_hours": 52.0,
+   "cloud_pct": 100.0,
+   "usable": false,
+   "why_not": "cloud 100% exceeds the 20% ceiling for change detection",
+   "seen_at": "2026-08-19T09:25:53"
+  },
+  {
+   "area": "mangampet",
+   "area_name": "Mangampet Barytes",
+   "collection": "sentinel-2-l2a",
+   "sensor": "Sentinel-2 L2A",
+   "scene_id": "S2C_44PKA_20260815_0_L2A",
+   "acquired": "2026-08-15T05:24:58",
+   "age_hours": 100.0,
+   "cloud_pct": 99.05,
+   "usable": false,
+   "why_not": "cloud 99% exceeds the 20% ceiling for change detection",
+   "seen_at": "2026-08-19T09:25:53"
+  },
+  {
+   "area": "mangampet",
+   "area_name": "Mangampet Barytes",
+   "collection": "sentinel-2-l2a",
+   "sensor": "Sentinel-2 L2A",
+   "scene_id": "S2C_44PLA_20260815_0_L2A",
+   "acquired": "2026-08-15T05:24:55",
+   "age_hours": 100.0,
+   "cloud_pct": 96.26,
+   "usable": false,
+   "why_not": "cloud 96% exceeds the 20% ceiling for change detection",
+   "seen_at": "2026-08-19T09:25:53"
+  },
+  {
+   "area": "mangampet",
+   "area_name": "Mangampet Barytes",
+   "collection": "sentinel-2-l2a",
+   "sensor": "Sentinel-2 L2A",
+   "scene_id": "S2C_44PKB_20260815_0_L2A",
+   "acquired": "2026-08-15T05:24:44",
+   "age_hours": 100.0,
+   "cloud_pct": 99.15,
+   "usable": false,
+   "why_not": "cloud 99% exceeds the 20% ceiling for change detection",
+   "seen_at": "2026-08-19T09:25:53"
+  },
+  {
+   "area": "mangampet",
+   "area_name": "Mangampet Barytes",
+   "collection": "sentinel-2-l2a",
+   "sensor": "Sentinel-2 L2A",
+   "scene_id": "S2C_44PLB_20260815_0_L2A",
+   "acquired": "2026-08-15T05:24:40",
+   "age_hours": 100.0,
+   "cloud_pct": 98.37,
+   "usable": false,
+   "why_not": "cloud 98% exceeds the 20% ceiling for change detection",
+   "seen_at": "2026-08-19T09:25:53"
+  },
+  {
+   "area": "mangampet",
+   "area_name": "Mangampet Barytes",
+   "collection": "sentinel-1-rtc",
+   "sensor": "Sentinel-1 RTC",
+   "scene_id": "S1D_IW_GRDH_1SDV_20260817T003100_20260817T003125_004158_0079BF_rtc",
+   "acquired": "2026-08-17T00:31:12",
+   "age_hours": 56.9,
+   "cloud_pct": null,
+   "usable": true,
+   "why_not": null,
+   "seen_at": "2026-08-19T09:26:03"
+  },
+  {
+   "area": "ramagundam",
+   "area_name": "Ramagundam / Godavari",
+   "collection": "sentinel-2-l2a",
+   "sensor": "Sentinel-2 L2A",
+   "scene_id": "S2A_44QLF_20260817_0_L2A",
+   "acquired": "2026-08-17T05:23:59",
+   "age_hours": 52.0,
+   "cloud_pct": 91.38,
+   "usable": false,
+   "why_not": "cloud 91% exceeds the 20% ceiling for change detection",
+   "seen_at": "2026-08-19T09:26:05"
+  },
+  {
+   "area": "ramagundam",
+   "area_name": "Ramagundam / Godavari",
+   "collection": "sentinel-2-l2a",
+   "sensor": "Sentinel-2 L2A",
+   "scene_id": "S2C_44QLF_20260815_0_L2A",
+   "acquired": "2026-08-15T05:23:43",
+   "age_hours": 100.0,
+   "cloud_pct": 92.28,
+   "usable": false,
+   "why_not": "cloud 92% exceeds the 20% ceiling for change detection",
+   "seen_at": "2026-08-19T09:26:05"
+  },
+  {
+   "area": "ramagundam",
+   "area_name": "Ramagundam / Godavari",
+   "collection": "sentinel-1-rtc",
+   "sensor": "Sentinel-1 RTC",
+   "scene_id": "S1D_IW_GRDH_1SDV_20260817T002945_20260817T003010_004158_0079BF_rtc",
+   "acquired": "2026-08-17T00:29:57",
+   "age_hours": 56.9,
+   "cloud_pct": null,
+   "usable": true,
+   "why_not": null,
+   "seen_at": "2026-08-19T09:26:07"
+  },
   {
    "area": "talcher",
    "area_name": "Talcher Coalfield",
@@ -1207,5 +1649,5 @@
    "seen_at": "2026-08-11T03:57:19"
   }
  ],
- "last_poll": "2026-08-11T10:22:09"
+ "last_poll": "2026-08-19T09:28:10"
 }
