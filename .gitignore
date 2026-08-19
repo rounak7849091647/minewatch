@@ -46,3 +46,9 @@ scratch_oam.json
 # thing to keep in version control.
 coalfield-platform/cloudflare/dist/
 coalfield-platform/cloudflare/minewatch-dist.zip
+
+# Tender documentation. This is a commercial submission to a government
+# department — it is not source, and a public repository is not the place to
+# decide it belongs. Kept on disk, out of the repo. To publish it deliberately:
+#   git add -f gis/Technical_Bid_DMG_GIS_FINAL.pdf
+gis/Technical_Bid_DMG_GIS_FINAL.pdf
