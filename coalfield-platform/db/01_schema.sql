@@ -859,8 +859,16 @@ FROM operations.grade_analysis g
 JOIN mine_master.mine m       ON m.id = g.mine_id
 JOIN mine_master.district d   ON d.id = m.district_id
 JOIN mine_master.mineral_grade dg ON dg.id = g.declared_grade_id
+-- The analysed band must belong to the SAME MINERAL as the declared one.
+-- Without that constraint this joins every grade band in the table, and
+-- "quality" is not one quantity: coal bands are kcal/kg in the thousands,
+-- iron ore is % Fe, barytes is specific gravity around 4. A bare BETWEEN
+-- can therefore price a shortfall against another mineral's notified rate,
+-- in a view whose whole purpose is computing royalty owed. data/preview_server.py
+-- has always looked bands up per mineral; this is the SQL catching up.
 JOIN mine_master.mineral_grade ag
-  ON g.assayed_value BETWEEN ag.gcv_min AND ag.gcv_max
+  ON ag.mineral_id = dg.mineral_id
+ AND g.assayed_value BETWEEN ag.quality_min AND ag.quality_max
 WHERE ag.basic_price > dg.basic_price;
 
 -- Per-mine outstanding across all revenue heads.
