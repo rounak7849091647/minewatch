@@ -144,6 +144,39 @@ def main() -> int:
     except ImportError:
         print("  sqlglot not installed - SQL grammar not checked")
 
+    # ------------------------------------------------------------------
+    # Does the API import the way a DEPLOYMENT imports it?
+    #
+    # This file lives in data/, and Python puts a script's own directory at
+    # sys.path[0] automatically. So every run of this checker has had data/ on
+    # the path for free -- which is how `import watch` in api/main.py resolved
+    # here and raised ModuleNotFoundError under uvicorn, where only api/ is on
+    # the path. The whole API failed to start and every check still passed.
+    #
+    # A subprocess is the only honest way to ask: this process cannot unsee a
+    # module it has already imported, and cannot remove data/ from a path it
+    # is running out of.
+    # ------------------------------------------------------------------
+    import os
+    import subprocess
+    probe = (
+        "import sys, os\n"
+        "sys.path.insert(0, os.path.abspath('api'))\n"
+        "import main\n"
+        "print(len(main.app.routes))\n"
+    )
+    env = dict(os.environ)
+    env.pop("PYTHONPATH", None)          # inherit nothing
+    r = subprocess.run([sys.executable, "-c", probe], cwd=str(ROOT), env=env,
+                       capture_output=True, text=True)
+    if r.returncode == 0:
+        print(f"\n  imports as deployed       : ok, "
+              f"{r.stdout.strip()} routes (only api/ on the path)")
+    else:
+        last = [l for l in r.stderr.strip().splitlines() if l.strip()]
+        failures.append(("api/main.py imported with only api/ on sys.path",
+                         last[-1] if last else "no output"))
+
     if failures or parse_fail:
         print()
         for path, why in failures:
