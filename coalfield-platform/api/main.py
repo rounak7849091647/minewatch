@@ -54,7 +54,17 @@ def db():
 def fetch(sql: str, params: tuple = ()) -> list[dict]:
     with db() as conn:
         with conn.cursor() as cur:
-            cur.execute(sql, params)
+            # `params if params else None` is not tidying. psycopg scans the
+            # statement for %-placeholders whenever it is given a parameter
+            # sequence -- INCLUDING an empty one -- and that scan does not
+            # skip SQL comments or string literals. A parameterless query
+            # containing a literal % anywhere therefore dies with
+            #     ProgrammingError: incomplete placeholder: '%'
+            # which is what a "30%" inside a comment did to
+            # /analytics/risk-watchlist. There are ~69 parameterless queries
+            # in this file; passing None sends them verbatim and takes the
+            # whole class of failure off the table.
+            cur.execute(sql, params if params else None)
             return cur.fetchall()
 
 
@@ -1050,7 +1060,7 @@ def risk_watchlist(limit: int = 25):
                -- once, and the score silently degrades into a count of how many
                -- KINDS of violation a mine has — which buries the operational
                -- findings entirely. The pit term is a PERCENTAGE of the lease,
-               -- because "30% beyond the boundary" is the scale-free statement
+               -- because "30 per cent beyond the boundary" is the scale-free statement
                -- and the one an officer would actually make.
                ROUND((
                      LEAST(25, 100.0 * COALESCE(pt.beyond_ha, 0)
