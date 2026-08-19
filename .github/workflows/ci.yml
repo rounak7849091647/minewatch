@@ -158,4 +158,8 @@ jobs:
 
       - name: API log
         if: always()
-        run: tail -50 /tmp/api.log || true
+        # Long enough to hold every traceback, not just the last one. At 50
+        # lines a single FastAPI stack fills the window and the other failures
+        # are invisible, which turns "five endpoints failed" into one
+        # diagnosable bug and four guesses.
+        run: tail -400 /tmp/api.log || true
