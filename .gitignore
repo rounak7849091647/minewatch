@@ -1,0 +1,48 @@
+# ---------------------------------------------------------------- build output
+web/node_modules/
+coalfield-platform/web/node_modules/
+# The Dockerfile builds the frontend in its own stage, so the bundle is a
+# build artefact rather than source. Committing it means every rebuild shows
+# up as a diff of minified JavaScript nobody can review.
+coalfield-platform/web/dist/
+
+# ---------------------------------------------------------------------- python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# ------------------------------------------------------------------- imagery
+# Orthophotos are 30-220 MB each and GitHub REJECTS any single file over
+# 100 MB -- a push carrying one fails partway through and leaves you guessing.
+# They are also not source: `python data/fetch_ortho.py --fetch <n>` rebuilds
+# any of them from the manifest, and for a deployment they belong on object
+# storage (R2/S3) with the manifest pointing at the bucket URL.
+#
+# manifest.json and README.md are deliberately NOT ignored -- they are the
+# description of what should exist, which is the part worth versioning.
+coalfield-platform/data/imagery/*.tif
+coalfield-platform/data/imagery/*.tiff
+coalfield-platform/data/imagery/_thumbs/
+coalfield-platform/data/imagery/_search.json
+coalfield-platform/data/imagery/_contact_sheet.png
+coalfield-platform/data/imagery/_raw_*
+coalfield-platform/data/imagery/_partial_*
+
+# --------------------------------------------------------------------- secrets
+.env
+*.env
+!*.env.example
+coalfield-platform/web/.env
+
+# ----------------------------------------------------------------------- local
+*.log
+.DS_Store
+Thumbs.db
+scratch_oam.json
+
+# Static-export artefacts. `cloudflare/build.sh` regenerates both, and the zip
+# is a 3.5 MB binary that changes wholesale on every build — the worst possible
+# thing to keep in version control.
+coalfield-platform/cloudflare/dist/
+coalfield-platform/cloudflare/minewatch-dist.zip

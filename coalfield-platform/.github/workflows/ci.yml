@@ -1,0 +1,151 @@
+name: CI
+
+# WHY THIS EXISTS. api/main.py was written and maintained on a machine with no
+# PostgreSQL and no Docker, so for a long time nothing had executed it. The
+# checks below run in increasing order of cost and decreasing order of
+# forgiveness: the cheap static ones fail fast, and the last job starts a real
+# PostGIS, loads the real schema and seed, and serves the real API. That last
+# job is the only thing in this project that has ever run a query.
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # ---------------------------------------------------------------- static
+  static:
+    name: Static checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install
+        run: pip install shapely sqlglot fastapi httpx "psycopg[binary]"
+
+      - name: Seed is internally consistent
+        # Geometry closure, self-intersection, and the reverse check: every
+        # planted violation must actually be present in the data. A detector
+        # that finds nothing because the data is empty passes a naive test.
+        run: python data/validate_seed.py
+
+      - name: Backends offer the same API
+        # Route parity in both directions, plus every table and column the SQL
+        # names checked against db/01_schema.sql. This caught a three-way
+        # route split the first time it ran.
+        run: python data/check_api_parity.py
+
+      - name: Every handler runs, every statement parses
+        # Drives all 71 routes with a stubbed database. Executes the real
+        # handler bodies and parses the SQL they actually build.
+        run: python data/check_api_runtime.py
+
+  # -------------------------------------------------------------- frontend
+  frontend:
+    name: Frontend build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+        working-directory: web
+      - run: npm run build
+        working-directory: web
+      - name: No stale build flags
+        # The serverless path is gone; a reference to it means something was
+        # reintroduced by hand.
+        run: |
+          if grep -rn "IS_STATIC\|VITE_STATIC_API\|scanClient" web/src/; then
+            echo "::error::static-build references are back in web/src"
+            exit 1
+          fi
+          echo "clean"
+
+  # ------------------------------------------------------------ the real DB
+  postgis:
+    name: Live API against PostGIS
+    runs-on: ubuntu-latest
+    needs: [static]
+
+    services:
+      postgis:
+        image: postgis/postgis:16-3.4
+        env:
+          POSTGRES_DB: minewatch
+          POSTGRES_USER: coal
+          POSTGRES_PASSWORD: coal
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U coal -d minewatch"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
+    env:
+      DATABASE_URL: postgresql://coal:coal@localhost:5432/minewatch
+      PGPASSWORD: coal
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install
+        run: pip install fastapi uvicorn "psycopg[binary]" shapely
+
+      - name: Load schema
+        run: psql -h localhost -U coal -d minewatch -v ON_ERROR_STOP=1 -q -f db/01_schema.sql
+
+      - name: Load seed
+        run: psql -h localhost -U coal -d minewatch -v ON_ERROR_STOP=1 -q -f db/02_seed.sql
+
+      - name: Load change detections
+        run: psql -h localhost -U coal -d minewatch -v ON_ERROR_STOP=1 -q -f db/03_change_detection.sql
+
+      - name: The views actually resolve
+        # Every view in the schema, selected from. A view can be created
+        # against columns that do not exist and only fail when queried.
+        run: |
+          set -e
+          psql -h localhost -U coal -d minewatch -Atc "
+            SELECT table_schema||'.'||table_name
+            FROM information_schema.views
+            WHERE table_schema NOT IN ('pg_catalog','information_schema')
+          " | while read -r v; do
+            n=$(psql -h localhost -U coal -d minewatch -Atc "SELECT count(*) FROM $v")
+            echo "  $v -> $n rows"
+          done
+
+      - name: Start the API
+        run: |
+          uvicorn main:app --app-dir api --host 127.0.0.1 --port 8000 \
+            --log-level warning > /tmp/api.log 2>&1 &
+          for i in $(seq 1 40); do
+            if curl -sf http://127.0.0.1:8000/api/v1/health > /dev/null; then
+              echo "up after ${i}s"; exit 0
+            fi
+            sleep 1
+          done
+          echo "::error::API did not come up"; cat /tmp/api.log; exit 1
+
+      - name: Every endpoint answers, against real data
+        run: python data/check_api_live.py --base http://127.0.0.1:8000
+
+      - name: API log
+        if: always()
+        run: tail -50 /tmp/api.log || true

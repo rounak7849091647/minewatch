@@ -1,0 +1,13 @@
+# The live server needs exactly one third-party package. Everything else the
+# platform does at runtime -- geometry, scoring, the OGC catalogue, the notice
+# composer -- is standard library.
+shapely>=2.0,<3
+
+# Only needed to REGENERATE data (real imagery, radar, DEM, OSM boundaries).
+# Not imported by the server, so a deployment that only serves what has
+# already been generated does not need them.
+#   pystac-client>=0.8
+#   planetary-computer>=1.0
+#   rasterio>=1.3
+#   pyproj>=3.6
+#   numpy>=1.24

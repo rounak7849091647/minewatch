@@ -1,0 +1,12 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "minewatch",
+      "runtimeExecutable": "python",
+      "runtimeArgs": ["coalfield-platform/data/preview_server.py",
+                      "--host", "0.0.0.0", "--port", "8000"],
+      "port": 8000
+    }
+  ]
+}
