@@ -33,6 +33,10 @@ ARGS = {
     "/exploration/assess": "?lon=79.6&lat=18.4&radius_m=1500",
     "/exploration/sweep": "?district_id=12&cell_km=2",
     "/documents/search": "?q=lease",
+    # suggest() declares q as required, so FastAPI answers 422 without it.
+    # That is the API behaving correctly and the checker asking wrongly --
+    # a 422 here was never an API fault.
+    "/mines/suggest": "?q=ram",
     "/analytics/expiring": "?days=365",
     "/analytics/clearance-expiry": "?days=365",
 }

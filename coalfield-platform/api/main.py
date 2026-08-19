@@ -1307,12 +1307,20 @@ def _gather_facts(geom_sql: str, params: tuple, mineral_id=None):
     for row in by_layer:
         constraint_ha[row["layer_type"]] = float(row["ha"] or 0)
 
+    # ST_SetSRID on the empty polygon is load-bearing. A bare
+    # 'POLYGON EMPTY'::geometry has SRID 0, so on any parcel where no hard
+    # constraint intersects -- which is the common case, and the case worth
+    # getting right -- hard.geom is NULL, the COALESCE yields that SRID-0
+    # empty, and PostGIS refuses:
+    #     lwgeom_difference_prec: Operation on mixed SRID geometries (4326 != 0)
+    # The whole exploration surface returned HTTP 500 until this was caught by
+    # running it against a real server.
     available_ha = fetch_one(f"""
         {g},
         {_HARD_UNION}
         SELECT COALESCE(
             ST_Area(ST_CollectionExtract(
-                ST_Difference(g.geom, COALESCE(hard.geom, 'POLYGON EMPTY'::geometry)),
+                ST_Difference(g.geom, COALESCE(hard.geom, ST_SetSRID('POLYGON EMPTY'::geometry, 4326))),
                 3)::geography) / 10000.0,
             ST_Area(g.geom::geography) / 10000.0) AS ha
         FROM g LEFT JOIN hard ON true
@@ -1350,7 +1358,7 @@ def _gather_facts(geom_sql: str, params: tuple, mineral_id=None):
         {_HARD_UNION},
         avail AS (
             SELECT ST_CollectionExtract(ST_Difference(
-                g.geom, COALESCE(hard.geom, 'POLYGON EMPTY'::geometry)), 3) AS geom
+                g.geom, COALESCE(hard.geom, ST_SetSRID('POLYGON EMPTY'::geometry, 4326))), 3) AS geom
             FROM g LEFT JOIN hard ON true
         ),
         infl AS (
@@ -1396,7 +1404,7 @@ def _available_geojson(geom_sql: str, params: tuple) -> dict:
         SELECT json_build_object(
             'type', 'Feature',
             'geometry', ST_AsGeoJSON(ST_CollectionExtract(
-                ST_Difference(g.geom, COALESCE(hard.geom, 'POLYGON EMPTY'::geometry)),
+                ST_Difference(g.geom, COALESCE(hard.geom, ST_SetSRID('POLYGON EMPTY'::geometry, 4326))),
                 3))::json,
             'properties', json_build_object('kind', 'available')) AS feature
         FROM g LEFT JOIN hard ON true
