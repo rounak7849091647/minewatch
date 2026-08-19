@@ -1,0 +1,18 @@
+# Render blueprint. Push this repo, point Render at it, and it builds and
+# serves without further configuration.
+#
+#   https://render.com  ->  New  ->  Blueprint  ->  select this repository
+#
+# The free tier sleeps after inactivity and takes ~30s to wake. That is fine
+# for a demonstration and not fine for anything an officer relies on.
+services:
+  - type: web
+    name: minewatch
+    runtime: docker
+    dockerfilePath: ./coalfield-platform/Dockerfile
+    dockerContext: ./coalfield-platform
+    plan: free
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: PORT
+        value: 8000

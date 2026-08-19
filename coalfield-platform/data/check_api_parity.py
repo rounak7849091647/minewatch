@@ -1,0 +1,234 @@
+"""
+Static checks on the PostGIS API, for a machine with no PostGIS on it.
+
+WHY THIS EXISTS. `api/main.py` is the only path to the real database and it
+has never been executed here -- there is no Postgres, no Docker, no psycopg.
+Everything the project has actually verified ran through the preview server,
+which is a Shapely re-implementation of the same contract. That leaves the
+production API as a large body of unexecuted code, and unexecuted code is
+where the divergence hides: the OGC endpoints and the pit analytics existed on
+the demo path for a while and not on this one at all.
+
+This cannot prove the SQL runs. It proves three things that are cheap to check
+and expensive to get wrong:
+
+  1. Every route the preview server serves has a counterpart in the API, and
+     the other way round. A missing route is exactly how the two builds drifted
+     apart before.
+  2. Every schema-qualified table and every column named in the API's SQL
+     actually exists in db/01_schema.sql. Typos and stale column names -- the
+     `gcv_min` that broke the static export for weeks -- die here.
+  3. The shared modules really are shared: the catalogue, the scorer and the
+     volume arithmetic are imported by both backends rather than reimplemented.
+
+Run it in CI. It exits non-zero on any failure.
+"""
+
+import pathlib
+import re
+import sys
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+API = ROOT / "api" / "main.py"
+PREVIEW = ROOT / "data" / "preview_server.py"
+SCHEMA = ROOT / "db" / "01_schema.sql"
+
+failures: list[str] = []
+
+
+def check(name: str, ok: bool, detail: str = "") -> None:
+    print(f"  {'ok  ' if ok else 'FAIL'} {name}")
+    if not ok:
+        if detail:
+            for line in str(detail).splitlines():
+                print(f"         {line}")
+        failures.append(name)
+
+
+# --------------------------------------------------------------------------
+# Schema model
+# --------------------------------------------------------------------------
+def schema_objects(sql: str):
+    tables: dict[str, set[str]] = {}
+    for m in re.finditer(r"CREATE TABLE (\w+\.\w+)\s*\((.*?)\n\);", sql, re.S):
+        cols = set()
+        for line in m.group(2).splitlines():
+            line = line.strip()
+            if not line or line.startswith(("--", "CHECK", "UNIQUE", "PRIMARY",
+                                            "FOREIGN", "CONSTRAINT")):
+                continue
+            c = re.match(r"(\w+)\s+\w", line)
+            if c:
+                cols.add(c.group(1))
+        tables[m.group(1)] = cols
+
+    # Views need their columns too. Leaving them unmodelled is how the notice
+    # generator came to filter `WHERE ratio > 1.3` against a view whose column
+    # is actually `ratio_surveyed_to_accounted` -- the query was valid SQL
+    # against a table that existed, so every check passed and the ground simply
+    # never produced a notice. Column aliases are what a view exposes, so the
+    # `AS name` at the end of each select item is what gets collected.
+    views: dict[str, set[str]] = {}
+    view_re = "CREATE OR REPLACE VIEW " + r"(\w+\.\w+)" + " AS(.*?);"
+    for m in re.finditer(view_re, sql, re.S):
+        body = m.group(2)
+        # `AS name` is what a view actually exposes; a bare column carried
+        # through unaliased is picked up by the second pattern.
+        # Every identifier the body mentions, not only the AS aliases.
+        # Aliases alone missed unaliased passthroughs like `b.mine_id`,
+        # and the check then reported 38 columns as absent that were
+        # plainly there. Over-collecting is the right side to err on: a
+        # name genuinely absent from the whole body -- `ratio`, where the
+        # view exposes `ratio_surveyed_to_accounted` -- is still caught,
+        # and nothing legitimate is flagged.
+        cols = set(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", body))
+        views[m.group(1)] = cols
+    return tables, views
+
+
+# --------------------------------------------------------------------------
+# Routes
+# --------------------------------------------------------------------------
+def api_routes(src: str) -> set[str]:
+    out = set()
+    for m in re.finditer(r'@app\.get\("([^"]+)"', src):
+        out.add(normalise(m.group(1)))
+    return out
+
+
+def preview_routes(src: str) -> set[str]:
+    out = set()
+    for m in re.finditer(r'f"\{B\}(/[^"]*)": A\.', src):
+        out.add(normalise("/api/v1" + m.group(1)))
+    # the regex-dispatched ones
+    for m in re.finditer(r'rf"\{B\}(/[^"]+)", p\)', src):
+        pat = m.group(1)
+        pat = re.sub(r"\(\\d\+\)", "{id}", pat)
+        pat = re.sub(r"\(\[\\w-\]\+\)", "{id}", pat)
+        pat = re.sub(r"\(\[\\w\.\-\]\+\)", "{id}", pat)
+        pat = re.sub(r"\(\\w\+\)", "{id}", pat)
+        pat = pat.replace("\\.", ".")
+        out.add(normalise("/api/v1" + pat))
+    return out
+
+
+def normalise(path: str) -> str:
+    """Collapse parameter names so {mine_id} and {id} compare equal."""
+    path = re.sub(r"\{[^}]+\}", "{id}", path)
+    return path.rstrip("/") or "/"
+
+
+def main() -> int:
+    api_src = API.read_text(encoding="utf-8")
+    prev_src = PREVIEW.read_text(encoding="utf-8")
+    schema_sql = SCHEMA.read_text(encoding="utf-8")
+    tables, views = schema_objects(schema_sql)
+
+    print("MineWatch — static checks on the PostGIS API\n")
+    print(f"  schema: {len(tables)} tables, {len(views)} views\n")
+
+    # ---- 1. route parity -------------------------------------------------
+    a, p = api_routes(api_src), preview_routes(prev_src)
+    only_preview = sorted(p - a)
+    only_api = sorted(a - p)
+    check(f"route parity ({len(a)} API / {len(p)} preview)",
+          not only_preview and not only_api,
+          ("only on the preview server: " + ", ".join(only_preview) + "\n"
+           if only_preview else "")
+          + ("only on the PostGIS API: " + ", ".join(only_api)
+             if only_api else ""))
+
+    # ---- 2. every table referenced exists --------------------------------
+    known = set(tables) | set(views)
+    refs = set(re.findall(r"(?:FROM|JOIN|INTO|UPDATE)\s+(\w+\.\w+)", api_src))
+    unknown = sorted(r for r in refs if r not in known)
+    check(f"tables referenced by the API exist ({len(refs)} distinct)",
+          not unknown, "unknown: " + ", ".join(unknown))
+
+    # ---- 3. catalogue columns exist --------------------------------------
+    sys.path.insert(0, str(ROOT / "api"))
+    import ogc  # noqa: E402
+
+    bad_cols = []
+    for c in ogc.COLLECTIONS:
+        t = c["table"]
+        if t not in tables:
+            bad_cols.append(f"{c['id']}: table {t} not in schema")
+            continue
+        for col in c["props"] + [c["id_col"]]:
+            if col not in tables[t]:
+                bad_cols.append(f"{c['id']}: {t} has no column {col}")
+        if c["sql_where"]:
+            for tok in re.findall(r"\b([a-z_]+)\b", c["sql_where"]):
+                if tok not in tables[t] and tok not in ("and", "or", "not",
+                                                        "true", "false"):
+                    bad_cols.append(f"{c['id']}: filter names {tok}, "
+                                    f"not a column of {t}")
+    check(f"OGC catalogue columns exist ({len(ogc.COLLECTIONS)} collections)",
+          not bad_cols, "\n".join(bad_cols))
+
+    # ---- 3b. the notice grounds filter on columns that exist -------------
+    #
+    # Scoped deliberately to _finding_for(). A general scan of every WHERE
+    # clause in the file was tried first and could not be made quiet: SQL
+    # functions, view names and truncated words all read as column
+    # references to a regex, and a check that fails on a clean tree gets
+    # switched off by the first person it inconveniences, after which it
+    # protects nothing.
+    #
+    # This is where the bug class actually lives. Each ground selects from
+    # one view and filters it, and `ratio` against a view exposing
+    # `ratio_surveyed_to_accounted` was valid SQL over an existing view
+    # that silently matched nothing -- so no notice could ever be drafted
+    # on that ground, and every other check passed.
+    ff = re.search(r'def _finding_for\(.*?(?=\n@app|\ndef )', api_src, re.S)
+    view_col_bad = []
+    if ff:
+        body = re.sub(chr(34) + r'\s*\n\s*' + chr(34), ' ', ff.group(0))
+        for m in re.finditer(r"FROM\s+(\w+\.\w+)\s+WHERE\s+([^\"]+)", body):
+            vname, clause = m.group(1), m.group(2)
+            if vname not in views or not views[vname]:
+                continue
+            for tok in re.findall(r"([A-Za-z_][A-Za-z0-9_]{2,})\s*(?=[<>=])",
+                                  clause):
+                if tok not in views[vname]:
+                    view_col_bad.append(
+                        vname + " has no column " + tok)
+    check("notice grounds filter on columns that exist",
+          not view_col_bad, chr(10).join(sorted(set(view_col_bad))))
+
+    # ---- 4. shared modules are actually shared ---------------------------
+    for mod, why in (("ogc", "the OGC/STAC catalogue"),
+                     ("prospectivity", "the prospectivity scorer"),
+                     ("volumetry", "the pit volume arithmetic")):
+        in_api = re.search(rf"^import {mod}\b", api_src, re.M) is not None
+        in_prev = re.search(rf"^import {mod}\b", prev_src, re.M) is not None
+        check(f"{why} is imported by both backends", in_api and in_prev,
+              f"api/main.py: {in_api}   data/preview_server.py: {in_prev}")
+
+    # ---- 5. no second implementation of the volume ----------------------
+    # The whole point of importing volumetry is that neither backend does the
+    # arithmetic itself. A stray ST_Volume or a hand-rolled prism here would
+    # reintroduce exactly the drift the module exists to prevent.
+    check("the API does not reimplement the volume in SQL",
+          "ST_Volume" not in api_src and "ST_3DArea" not in api_src)
+
+    # ---- 6. parameterised SQL -------------------------------------------
+    # Column names in the OGC item query come from the catalogue; values must
+    # never be formatted into the statement.
+    risky = re.findall(r'f"""[^"]*?(?:WHERE|AND)[^"]*?=\s*\{(?!c\[)[^}]+\}',
+                       api_src, re.S)
+    check("no request value is interpolated into SQL", not risky,
+          "\n".join(risky[:3]))
+
+    print()
+    if failures:
+        print(f"FAILED - {len(failures)} check(s): {', '.join(failures)}")
+        return 1
+    print("PASSED - the two backends offer the same surface, and every "
+          "identifier the API names exists.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,185 @@
+#!/usr/bin/env bash
+# Register the PostGIS store, publish OGC layers, and install styles.
+#
+# GeoServer has no declarative bootstrap, so this drives its REST API. Run once
+# after `docker compose up`, when GeoServer is responding:
+#
+#   ./geoserver/init-geoserver.sh
+#
+# The portal's reference layers are served through GeoServer WMS, so this is
+# NOT optional decoration — skip it and the map comes up without them.
+#
+# Every REST call is checked. The obvious way to write this helper is to end it
+# in `|| true` so a curl failure doesn't kill the script under `set -e`; the
+# cost is that a 500 on the datastore create then looks exactly like success,
+# and you find out in front of an audience. Here anything outside the expected
+# codes aborts.
+
+set -euo pipefail
+
+GS="${GS:-http://localhost:8080/geoserver}"
+AUTH="${AUTH:-admin:geoserver}"
+WS="minewatch"
+STORE="minewatch_postgis"
+
+PGHOST="${PGHOST:-postgis}"
+PGDB="${PGDB:-coalwatch}"
+PGUSER="${PGUSER:-coal}"
+PGPASS="${PGPASS:-coal}"
+
+fail() { echo "  ERROR: $*" >&2; exit 1; }
+
+# req METHOD PATH [BODY] [CONTENT_TYPE] [ACCEPTABLE_CODES...]
+req() {
+  local method="$1" path="$2" body="${3:-}" ctype="${4:-application/json}"
+  shift 4 || true
+  local accept=("$@")
+  [ ${#accept[@]} -eq 0 ] && accept=(200 201)
+
+  local code
+  if [ -n "$body" ]; then
+    code=$(curl -sS -o /tmp/gs_out -w '%{http_code}' -u "$AUTH" -X "$method" \
+                "${GS}${path}" -H "Content-Type: ${ctype}" -d "$body")
+  else
+    code=$(curl -sS -o /tmp/gs_out -w '%{http_code}' -u "$AUTH" -X "$method" \
+                "${GS}${path}")
+  fi
+
+  for ok in "${accept[@]}"; do
+    if [ "$code" = "$ok" ]; then
+      echo "  [$code] $method $path"
+      return 0
+    fi
+  done
+  echo "  [$code] $method $path" >&2
+  sed -n '1,10p' /tmp/gs_out >&2 || true
+  fail "unexpected status $code (accepted: ${accept[*]})"
+}
+
+echo "waiting for GeoServer at ${GS} ..."
+for i in $(seq 1 60); do
+  if curl -sf -u "$AUTH" "${GS}/rest/about/version.json" >/dev/null 2>&1; then
+    echo "  up"
+    break
+  fi
+  [ "$i" -eq 60 ] && fail "GeoServer did not come up in time"
+  sleep 5
+done
+
+echo "creating workspace ${WS} ..."
+# 409 means it already exists — re-running this script must be safe.
+req POST "/rest/workspaces" "{\"workspace\":{\"name\":\"${WS}\"}}" \
+    "application/json" 201 409
+
+echo "creating PostGIS datastore ${STORE} ..."
+req POST "/rest/workspaces/${WS}/datastores" "{
+  \"dataStore\": {
+    \"name\": \"${STORE}\",
+    \"connectionParameters\": {
+      \"entry\": [
+        {\"@key\":\"host\",     \"\$\":\"${PGHOST}\"},
+        {\"@key\":\"port\",     \"\$\":\"5432\"},
+        {\"@key\":\"database\", \"\$\":\"${PGDB}\"},
+        {\"@key\":\"schema\",   \"\$\":\"spatial\"},
+        {\"@key\":\"user\",     \"\$\":\"${PGUSER}\"},
+        {\"@key\":\"passwd\",   \"\$\":\"${PGPASS}\"},
+        {\"@key\":\"dbtype\",   \"\$\":\"postgis\"},
+        {\"@key\":\"Expose primary keys\", \"\$\":\"true\"}
+      ]
+    }
+  }
+}" "application/json" 201 409
+
+publish() {  # table title
+  echo "publishing layer $1 ..."
+  req POST "/rest/workspaces/${WS}/datastores/${STORE}/featuretypes" "{
+    \"featureType\": {
+      \"name\": \"$1\",
+      \"nativeName\": \"$1\",
+      \"title\": \"$2\",
+      \"srs\": \"EPSG:4326\",
+      \"enabled\": true
+    }
+  }" "application/json" 201 409
+}
+
+publish "mine_boundary"    "Coal Mine Lease Boundaries"
+publish "reference_layer"  "Regulatory Reference Layers"
+publish "working_pit"      "Surveyed Working Pits"
+publish "ob_dump"          "Overburden Dumps"
+publish "subsidence_zone"  "Subsidence Zones"
+publish "coal_seam"        "Coal Seams"
+publish "forest_diversion" "Forest Diversion Areas (FC Act)"
+publish "dgps_survey"      "DGPS Survey Points"
+
+# ---------------------------------------------------------------------------
+# Styles. Without these WMS renders everything in default grey, which rather
+# undercuts the point of serving the reference layers through OGC at all.
+# ---------------------------------------------------------------------------
+
+sld_poly() {  # name fill stroke opacity
+  cat <<SLD
+<?xml version="1.0" encoding="UTF-8"?>
+<StyledLayerDescriptor version="1.0.0"
+  xmlns="http://www.opengis.net/sld" xmlns:ogc="http://www.opengis.net/ogc">
+  <NamedLayer><Name>$1</Name><UserStyle><Title>$1</Title><FeatureTypeStyle><Rule>
+    <PolygonSymbolizer>
+      <Fill>
+        <CssParameter name="fill">$2</CssParameter>
+        <CssParameter name="fill-opacity">$4</CssParameter>
+      </Fill>
+      <Stroke>
+        <CssParameter name="stroke">$3</CssParameter>
+        <CssParameter name="stroke-width">1.2</CssParameter>
+      </Stroke>
+    </PolygonSymbolizer>
+  </Rule></FeatureTypeStyle></UserStyle></NamedLayer>
+</StyledLayerDescriptor>
+SLD
+}
+
+install_style() {  # name fill stroke opacity
+  echo "installing style $1 ..."
+  req POST "/rest/workspaces/${WS}/styles" \
+      "{\"style\":{\"name\":\"$1\",\"filename\":\"$1.sld\"}}" \
+      "application/json" 201 409
+  req PUT "/rest/workspaces/${WS}/styles/$1" "$(sld_poly "$1" "$2" "$3" "$4")" \
+      "application/vnd.ogc.sld+xml" 200 201
+}
+
+install_style "cw_reference" "#15803d" "#14532d" "0.30"
+install_style "cw_mine"      "#0f766e" "#134e4a" "0.35"
+install_style "cw_dump"      "#a16207" "#78350f" "0.45"
+install_style "cw_subsidence" "#be185d" "#831843" "0.35"
+
+assign_style() {  # layer style
+  req PUT "/rest/layers/${WS}:$1" \
+      "{\"layer\":{\"defaultStyle\":{\"name\":\"${WS}:$2\"}}}" \
+      "application/json" 200 201
+}
+
+assign_style "reference_layer" "cw_reference"
+assign_style "mine_boundary"   "cw_mine"
+assign_style "ob_dump"         "cw_dump"
+assign_style "subsidence_zone" "cw_subsidence"
+
+# ---------------------------------------------------------------------------
+# Verify. Publishing without checking that the capabilities document actually
+# lists the layers is how you discover a broken store at the worst moment.
+# ---------------------------------------------------------------------------
+
+echo "verifying WFS capabilities ..."
+caps=$(curl -sf -u "$AUTH" \
+  "${GS}/${WS}/wfs?service=WFS&version=2.0.0&request=GetCapabilities") \
+  || fail "GetCapabilities did not return successfully"
+
+for layer in mine_boundary reference_layer ob_dump subsidence_zone; do
+  echo "$caps" | grep -q "${WS}:${layer}" \
+    || fail "layer ${layer} is missing from the WFS capabilities document"
+  echo "  ok  ${WS}:${layer}"
+done
+
+echo
+echo "done. OGC endpoints:"
+echo "  WMS  ${GS}/${WS}/wms?service=WMS&version=1.3.0&request=GetCapabilities"
+echo "  WFS  ${GS}/${WS}/wfs?service=WFS&version=2.0.0&request=GetCapabilities"

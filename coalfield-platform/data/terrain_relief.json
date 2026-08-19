@@ -1,0 +1,59 @@
+{
+ "source": "Copernicus DEM GLO-30",
+ "epoch": "2011-2015",
+ "footprint_m": 1000.0,
+ "districts": {
+  "Angul": {
+   "footprint_m": 1000.0,
+   "pixel_m": 30.9,
+   "windows": 330,
+   "relief_median_m": 23.5,
+   "relief_p90_m": 55.7,
+   "relief_max_m": 171.8,
+   "sd_median_m": 4.87,
+   "dem_epoch": "2011-2015"
+  },
+  "Jharsuguda": {
+   "footprint_m": 1000.0,
+   "pixel_m": 30.9,
+   "windows": 396,
+   "relief_median_m": 19.6,
+   "relief_p90_m": 28.6,
+   "relief_max_m": 130.9,
+   "sd_median_m": 3.66,
+   "dem_epoch": "2011-2015"
+  },
+  "Keonjhar": {
+   "footprint_m": 1000.0,
+   "pixel_m": 30.9,
+   "windows": 396,
+   "relief_median_m": 79.3,
+   "relief_p90_m": 171.1,
+   "relief_max_m": 340.6,
+   "sd_median_m": 17.41,
+   "dem_epoch": "2011-2015"
+  },
+  "YSR Kadapa": {
+   "footprint_m": 1000.0,
+   "pixel_m": 30.9,
+   "windows": 195,
+   "relief_median_m": 48.5,
+   "relief_p90_m": 305.5,
+   "relief_max_m": 412.4,
+   "sd_median_m": 7.9,
+   "dem_epoch": "2011-2015"
+  },
+  "Peddapalli": {
+   "footprint_m": 1000.0,
+   "pixel_m": 30.9,
+   "windows": 396,
+   "relief_median_m": 17.0,
+   "relief_p90_m": 92.4,
+   "relief_max_m": 219.9,
+   "sd_median_m": 3.5,
+   "dem_epoch": "2011-2015"
+  }
+ },
+ "default_relief_m": 23.5,
+ "note": "Median relief across a 1 km footprint, measured from Copernicus DEM GLO-30 over real Indian mining districts. Used to bound the error a single-elevation datum introduces into a surveyed void."
+}

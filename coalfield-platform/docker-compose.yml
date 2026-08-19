@@ -1,0 +1,86 @@
+# CoalWatch — Coalfield Monitoring & Decision Support Platform
+#
+#   postgis    PostgreSQL 16 + PostGIS 3.4  — mine master, spatial, revenue
+#   geoserver  GeoServer 2.25               — OGC WMS/WFS publication
+#   api        FastAPI                      — REST layer
+#   web        React 18 + OpenLayers 9      — the portal
+#
+# Bring up:  docker compose up -d --build
+# Publish:   ./geoserver/init-geoserver.sh
+# Tear down: docker compose down -v      (-v also drops the seeded database)
+#
+# Credentials here are PROTOTYPE values and are in the repository. Change every
+# one of them before this is reachable from anything but localhost.
+
+services:
+  postgis:
+    image: postgis/postgis:16-3.4
+    container_name: coalwatch-postgis
+    environment:
+      POSTGRES_DB: coalwatch
+      POSTGRES_USER: coal
+      POSTGRES_PASSWORD: coal
+    ports:
+      - "5432:5432"
+    volumes:
+      # Applied in filename order on first boot: schema, then seed.
+      - ./db:/docker-entrypoint-initdb.d:ro
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U coal -d coalwatch"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  geoserver:
+    image: docker.osgeo.org/geoserver:2.25.2
+    container_name: coalwatch-geoserver
+    depends_on:
+      postgis:
+        condition: service_healthy
+    environment:
+      GEOSERVER_ADMIN_USER: admin
+      GEOSERVER_ADMIN_PASSWORD: geoserver
+      SKIP_DEMO_DATA: "true"
+      CORS_ENABLED: "true"
+    ports:
+      - "8080:8080"
+    volumes:
+      - geoserver_data:/opt/geoserver_data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8080/geoserver/web/ || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 60s
+
+  api:
+    build: ./api
+    container_name: coalwatch-api
+    depends_on:
+      postgis:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://coal:coal@postgis:5432/coalwatch
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8000/api/v1/health').status==200 else 1)\""]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
+
+  web:
+    build:
+      context: ./web
+    container_name: coalwatch-web
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "5173:80"
+
+volumes:
+  pgdata:
+  geoserver_data:
