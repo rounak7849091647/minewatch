@@ -145,6 +145,45 @@ def main() -> int:
         print("  sqlglot not installed - SQL grammar not checked")
 
     # ------------------------------------------------------------------
+    # Every % in a statement must be a placeholder psycopg can finish reading.
+    #
+    # psycopg scans for %-placeholders whenever it is handed a parameter
+    # sequence, and that scan does not skip SQL comments or string literals.
+    # A stray % therefore raises "incomplete placeholder: '%'" at execute
+    # time, from a line that looks like prose:
+    #
+    #     -- because "30% beyond the boundary" is the scale-free statement
+    #
+    # That one comment returned HTTP 500 from /analytics/risk-watchlist and
+    # nothing local saw it, because the stubs here never reach psycopg. This
+    # check reads the SQL the handlers actually built, which is the same text
+    # psycopg would have scanned.
+    #
+    # api/main.py now passes None when there are no parameters, so a bare %
+    # is only fatal in a statement that HAS parameters -- but it stays a trap
+    # for whoever adds the first one, so every occurrence is reported.
+    # ------------------------------------------------------------------
+    import re as _re
+    stray = []
+    for sql, params in CAPTURED:
+        # Strip the legitimate placeholders, then anything left is a literal.
+        rest = _re.sub(r"%(s|\()", "", sql)
+        rest = rest.replace("%%", "")
+        for m in _re.finditer(r"%", rest):
+            line = rest[:m.start()].count("\n") + 1
+            snippet = rest.splitlines()[line - 1].strip()[:70]
+            stray.append((bool(params), snippet))
+            break
+    if stray:
+        fatal = [s for takes_params, s in stray if takes_params]
+        print(f"\n  literal % in SQL          : {len(stray)} statement(s)"
+              f", {len(fatal)} of them parameterised")
+        for s in stray[:5]:
+            failures.append(("literal % in a SQL statement", s[1]))
+    else:
+        print("\n  literal % in SQL          : none")
+
+    # ------------------------------------------------------------------
     # Does the API import the way a DEPLOYMENT imports it?
     #
     # This file lives in data/, and Python puts a script's own directory at
