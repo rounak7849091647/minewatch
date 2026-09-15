@@ -48,6 +48,13 @@ class Row(dict):
     way a count or a measurement would.
     """
 
+    def __bool__(self):
+        # A row was found. An empty dict is falsy, so every handler guarded by
+        # `if not row: raise HTTPException(404)` answered 404 here and never
+        # ran its body -- and 404 counts as a clean run, so nothing said so.
+        # The sweep had never executed past its first query under this check.
+        return True
+
     def __missing__(self, key):
         # _geojson() reads the aggregate as row["fc"]. A zero there meant any
         # handler that touched the collection it got back -- adding a verdict
@@ -59,6 +66,12 @@ class Row(dict):
             return {"type": "FeatureCollection",
                     "features": [{"type": "Feature", "geometry": None,
                                   "properties": Row()}]}
+        # Counts answer 1 rather than 0. The sweep now skips any cell whose
+        # borehole count is zero before assessing it, so a stub that answered
+        # every count with 0 made every cell "undrilled" and this checker
+        # silently stopped running the assessment half of the loop.
+        if key.startswith("n_"):
+            return 1
         return 0
 
 

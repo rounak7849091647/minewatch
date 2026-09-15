@@ -1676,14 +1676,32 @@ def sweep(
     # ST_SquareGrid works in the units of the SRID, so the grid is built in a
     # metre CRS and handed back as 4326. Building it in degrees would give
     # cells that are visibly wider than they are tall this far from the equator.
+    #
+    # Each cell also carries its borehole count, computed here in one pass,
+    # because an undrilled cell is skipped and must not cost a full assessment
+    # first. This loop used to run _gather_facts -- several spatial queries --
+    # for every cell and only then discard the empty ones, which is most of a
+    # district. Through the portal's nginx proxy a district sweep exceeded the
+    # 60-second upstream timeout and answered 504 Gateway Timeout: the button
+    # could not work on a real deployment. The count uses exactly the view and
+    # predicate _gather_facts counts with (v_borehole_summary, ST_Within), so a
+    # cell is skipped here if and only if it would have been skipped before.
+    # ORDER BY pins the cell numbering the loop below assigns.
     cells = fetch("""
-        SELECT ST_AsText(ST_Transform((g).geom, 4326)) AS wkt,
-               ST_X(ST_Centroid(ST_Transform((g).geom, 4326))) AS lon,
-               ST_Y(ST_Centroid(ST_Transform((g).geom, 4326))) AS lat
-        FROM ST_SquareGrid(
-            %s,
-            ST_Transform(ST_MakeEnvelope(%s, %s, %s, %s, 4326), 3857)
-        ) AS g
+        WITH grid AS (
+            SELECT (g).i AS gi, (g).j AS gj, ST_Transform((g).geom, 4326) AS geom
+            FROM ST_SquareGrid(
+                %s,
+                ST_Transform(ST_MakeEnvelope(%s, %s, %s, %s, 4326), 3857)
+            ) AS g
+        )
+        SELECT ST_AsText(grid.geom) AS wkt,
+               ST_X(ST_Centroid(grid.geom)) AS lon,
+               ST_Y(ST_Centroid(grid.geom)) AS lat,
+               (SELECT count(*) FROM exploration.v_borehole_summary s
+                 WHERE ST_Within(s.geom, grid.geom)) AS n_bh
+        FROM grid
+        ORDER BY grid.gi, grid.gj
     """, (cell_km * 1000.0, x1, y1, x2, y2))
 
     if len(cells) > 4000:
@@ -1692,6 +1710,10 @@ def sweep(
 
     feats, ranked, counts = [], [], {}
     for i, c in enumerate(cells):
+        if not c["n_bh"]:
+            # Undrilled: "Insufficient data" without spending a query on it.
+            counts["Insufficient data"] = counts.get("Insufficient data", 0) + 1
+            continue
         geom_sql = "ST_GeomFromText(%s, 4326)"
         facts = _gather_facts(geom_sql, (c["wkt"],))
         if facts["n_coal_boreholes"] < prosp.MIN_BOREHOLES and facts["n_boreholes"] == 0:
