@@ -10531,6 +10531,38 @@
        "description": "minLon,minLat,maxLon,maxLat",
        "title": "Bbox"
       }
+     },
+     {
+      "in": "query",
+      "name": "state_id",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "integer"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "State Id"
+      }
+     },
+     {
+      "in": "query",
+      "name": "mineral_id",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "integer"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Mineral Id"
+      }
      }
     ],
     "responses": {

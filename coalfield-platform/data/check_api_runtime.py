@@ -49,6 +49,16 @@ class Row(dict):
     """
 
     def __missing__(self, key):
+        # _geojson() reads the aggregate as row["fc"]. A zero there meant any
+        # handler that touched the collection it got back -- adding a verdict
+        # to each block, a block_id to available ground -- died on
+        # `int.get`, so this checker could not reach post-processing of a
+        # layer at all. A one-feature collection whose properties are
+        # themselves a Row runs those bodies to the end, like everything else.
+        if key == "fc":
+            return {"type": "FeatureCollection",
+                    "features": [{"type": "Feature", "geometry": None,
+                                  "properties": Row()}]}
         return 0
 
 
