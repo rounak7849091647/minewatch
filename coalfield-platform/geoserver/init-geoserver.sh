@@ -90,8 +90,11 @@ req POST "/rest/workspaces/${WS}/datastores" "{
   }
 }" "application/json" 201 409
 
+PUBLISHED=()
+
 publish() {  # table title
   echo "publishing layer $1 ..."
+  PUBLISHED+=("$1")
   req POST "/rest/workspaces/${WS}/datastores/${STORE}/featuretypes" "{
     \"featureType\": {
       \"name\": \"$1\",
@@ -108,7 +111,13 @@ publish "reference_layer"  "Regulatory Reference Layers"
 publish "working_pit"      "Surveyed Working Pits"
 publish "ob_dump"          "Overburden Dumps"
 publish "subsidence_zone"  "Subsidence Zones"
-publish "coal_seam"        "Coal Seams"
+# Was "coal_seam". The multi-mineral migration renamed the table to
+# spatial.ore_seam and this line was never updated, so GeoServer was asked to
+# publish a table that did not exist -- which it reads as a request to CREATE
+# one, and refuses with "no attributes were specified". The first run of the
+# full stack in CI stopped here. data/check_api_parity.py now checks every
+# table this script publishes against db/01_schema.sql.
+publish "ore_seam"         "Ore Seams"
 publish "forest_diversion" "Forest Diversion Areas (FC Act)"
 publish "dgps_survey"      "DGPS Survey Points"
 
@@ -173,7 +182,9 @@ caps=$(curl -sf -u "$AUTH" \
   "${GS}/${WS}/wfs?service=WFS&version=2.0.0&request=GetCapabilities") \
   || fail "GetCapabilities did not return successfully"
 
-for layer in mine_boundary reference_layer ob_dump subsidence_zone; do
+# Every layer this script published, not a hand-picked four. A fixed subset
+# certifies the layers it names and says nothing about the rest.
+for layer in "${PUBLISHED[@]}"; do
   echo "$caps" | grep -q "${WS}:${layer}" \
     || fail "layer ${layer} is missing from the WFS capabilities document"
   echo "  ok  ${WS}:${layer}"

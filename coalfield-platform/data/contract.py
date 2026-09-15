@@ -128,8 +128,6 @@ def conforms(value, schema, path="$"):
     elif got == "array" and schema.get("items"):
         for i, item in enumerate(value[:200]):
             out.extend(conforms(item, schema["items"], f"{path}[{i}]"))
-            if len(out) > 5:
-                break
     return out
 
 
@@ -293,7 +291,11 @@ def check(args):
             checked += 1
             p = conforms(body, schema)
             if p:
-                problems[rel] = p
+                # One line per distinct problem, with list indices folded, so
+                # "missing key 'id'" on 400 cells is one line and a second
+                # missing key further down is not hidden behind the first
+                # four repeats. The first CI run truncated exactly that way.
+                problems[rel] = sorted({re.sub(r"\[\d+\]", "[]", x) for x in p})
         # Checking nothing is not a pass. The guard the rest of the ladder has.
         ok = checked > 40 and not problems
         print(f"  {'ok  ' if ok else 'FAIL'} responses match the frozen shapes ({checked} checked, {len(problems)} drifted)")
@@ -301,7 +303,7 @@ def check(args):
             print(f"         only {checked} responses had a shape to check against")
         for rel, p in sorted(problems.items()):
             print(f"         {rel}")
-            for line in p[:4]:
+            for line in p:
                 print(f"             {line}")
         if not ok:
             failures.append("shapes")

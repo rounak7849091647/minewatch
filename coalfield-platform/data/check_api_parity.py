@@ -272,6 +272,25 @@ def main() -> int:
            "BETWEEN on a grade band without ORDER BY quality_max ASC: "
            + ", ".join(unordered)))
 
+    # ---- 4c. every table GeoServer publishes exists ----------------------
+    #
+    # The init script's datastore points at the spatial schema, and GeoServer
+    # reads a feature type naming a table that is not there as a request to
+    # create one -- it refuses with "no attributes were specified". The script
+    # still named spatial.coal_seam, renamed to ore_seam in the multi-mineral
+    # migration, and the only thing that noticed was a ten-minute Docker job.
+    gs_src = (ROOT / "geoserver" / "init-geoserver.sh").read_text(encoding="utf-8")
+    gs_schema = re.search(r'"@key\\":\\"schema\\",\s*\\"\$\\":\\"(\w+)', gs_src)
+    gs_schema = gs_schema.group(1) if gs_schema else "spatial"
+    layers = re.findall(r'^publish\s+"(\w+)"', gs_src, re.M)
+    missing_layers = [t for t in layers
+                      if f"{gs_schema}.{t}" not in tables and f"{gs_schema}.{t}" not in views]
+    check(f"every layer GeoServer publishes is a table in {gs_schema} ({len(layers)} layers)",
+          len(layers) > 3 and not missing_layers,
+          ("no publish lines found - the pattern no longer matches init-geoserver.sh"
+           if len(layers) <= 3 else
+           "not in db/01_schema.sql: " + ", ".join(f"{gs_schema}.{t}" for t in missing_layers)))
+
     # ---- 5. no second implementation of the volume ----------------------
     # The whole point of importing volumetry is that neither backend does the
     # arithmetic itself. A stray ST_Volume or a hand-rolled prism here would
