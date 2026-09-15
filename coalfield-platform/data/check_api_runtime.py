@@ -101,7 +101,18 @@ def main() -> int:
 
     print(f"  driving {len(routes)} routes through the real handlers\n")
 
+    # Discovering nothing is a failure, not a clean run. If the route filter
+    # stops matching -- the /api/ prefix moves, or the app object changes shape
+    # -- this loop iterates zero times, reports no failures and prints PASSED,
+    # having executed none of the handlers it exists to execute. Same defect
+    # class as validate_seed.py certifying a table that had been renamed out
+    # from under it.
     failures = []
+    if len(routes) < 40:
+        failures.append(("<route discovery>",
+                         f"only {len(routes)} GET routes found under /api/ - "
+                         "the filter has stopped matching, so the handlers "
+                         "below were never driven"))
     for path in routes:
         url = _sample_args(path)
         # STAC collections only exist under one id; use it where it matters.
@@ -120,6 +131,16 @@ def main() -> int:
     ok = len(routes) - len(failures)
     print(f"  handlers executed cleanly : {ok}/{len(routes)}")
     print(f"  SQL statements captured   : {len(CAPTURED)}")
+
+    # Capturing no SQL means the fetch/fetch_one stubs are no longer being
+    # installed over the real ones, so the statements were never intercepted
+    # and "0 invalid" is not a clean bill of health -- it is the check having
+    # inspected nothing at all.
+    if len(CAPTURED) < 50:
+        failures.append(("<SQL capture>",
+                         f"only {len(CAPTURED)} statements captured - the "
+                         "fetch/fetch_one stubs are not intercepting queries, "
+                         "so no SQL was actually checked"))
 
     # ---- parse the SQL the handlers actually built --------------------
     parse_fail = []

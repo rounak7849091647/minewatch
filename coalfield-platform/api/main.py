@@ -1227,6 +1227,7 @@ import ogc
 import volumetry as vol
 import notices
 import worklist
+import streetview
 
 # watch.py is the odd one out: it lives in data/ rather than api/, because it
 # is a polling script with its own CLI that happens to expose two functions
@@ -2667,6 +2668,30 @@ def watch_poll(lookback: int = 21):
             "usable": sum(1 for e in events if e.get("usable")),
             "events": events[:40],
             "status": watch.status()}
+
+
+# ======================================================================
+# Street-level 360 panoramas
+#
+# Field photographs pinned where they were taken, opened in an in-browser
+# 360 viewer. Read from disk through api/streetview.py -- the same module
+# the preview server imports -- rather than the database: pictures of
+# ground, not records about a lease. The image itself is served under
+# /api/v1 so the existing /api/ proxy carries it in the Docker stack too.
+# ======================================================================
+
+@app.get("/api/v1/streetview/panoramas.geojson")
+def streetview_panoramas():
+    return streetview.geojson()
+
+
+@app.get("/api/v1/streetview/image/{name}")
+def streetview_image(name: str):
+    from fastapi.responses import FileResponse
+    path = streetview.image_path(name)
+    if not path:
+        raise HTTPException(404, "no such panorama")
+    return FileResponse(path, headers={"Cache-Control": "public, max-age=3600"})
 
 
 # ======================================================================

@@ -10,6 +10,7 @@
   },
   "dependencies": {
     "ol": "^9.2.4",
+    "pannellum": "2.5.7",
     "react": "^18.3.1",
     "react-dom": "^18.3.1"
   },

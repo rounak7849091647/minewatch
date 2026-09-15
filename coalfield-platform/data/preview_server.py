@@ -66,6 +66,7 @@ import ogc  # noqa: E402
 import volumetry as vol  # noqa: E402
 import notices  # noqa: E402
 import worklist  # noqa: E402
+import streetview  # noqa: E402
 import watch  # noqa: E402
 
 TODAY = date(2026, 8, 6)
@@ -1548,6 +1549,20 @@ class Api:
                           "properties": {k: v for k, v in f.items()
                                          if k != "geometry"}})
         return self.fc(feats)
+
+    # ================================================================
+    # Street-level 360 panoramas -- api/streetview.py, shared with the
+    # PostGIS API so the catalogue exists once.
+    # ================================================================
+    def streetview_panoramas(self, q):
+        return streetview.geojson()
+
+    def streetview_image(self, name):
+        path = streetview.image_path(name)
+        # A file is handed back to do_GET as a marker rather than as JSON, so
+        # it goes out through _serve_file with the same Range support and
+        # cache headers every other static file here gets.
+        return {"__file__": path} if path else None
 
     # ================================================================
     # Archive watch
@@ -3138,6 +3153,8 @@ class Handler(BaseHTTPRequestHandler):
 
         if result is None:
             return self._send({"detail": "Not found"}, 404)
+        if isinstance(result, dict) and "__file__" in result:
+            return self._serve_file(Path(result["__file__"]), p)
         self._send(result)
 
     def route(self, p, q, A):
@@ -3204,6 +3221,7 @@ class Handler(BaseHTTPRequestHandler):
             f"{B}/imagery/local": A.local_imagery,
             f"{B}/watch/poll": A.watch_poll,
             f"{B}/spatial/real-sites.geojson": A.real_sites_layer,
+            f"{B}/streetview/panoramas.geojson": A.streetview_panoramas,
             f"{B}/spatial/imported.geojson": A.imported_layer,
             f"{B}/spatial/change.geojson": A.change_layer,
             f"{B}/spatial/change-outside.geojson": A.change_outside_layer,
@@ -3249,6 +3267,9 @@ class Handler(BaseHTTPRequestHandler):
         m = re.fullmatch(rf"{B}/notices/([\w-]+)/(\d+)", p)
         if m:
             return A.notice(m.group(1), int(m.group(2)), q)
+        m = re.fullmatch(rf"{B}/streetview/image/([\w.-]+)", p)
+        if m:
+            return A.streetview_image(m.group(1))
         m = re.fullmatch(rf"{B}/mines/(\d+)/pit-history", p)
         if m:
             return A.pit_history(int(m.group(1)))
