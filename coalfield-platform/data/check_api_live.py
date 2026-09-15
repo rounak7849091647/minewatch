@@ -22,6 +22,7 @@ import json
 import pathlib
 import re
 import sys
+import time
 import urllib.error
 import urllib.request
 
@@ -174,17 +175,22 @@ def main() -> int:
 
     ok = 0
     failures = []
+    timings = []
     for t in targets:
         url = base + t
+        started = time.monotonic()
         try:
             with urllib.request.urlopen(url, timeout=args.timeout) as r:
                 body = json.loads(r.read())
         except urllib.error.HTTPError as e:
+            timings.append((time.monotonic() - started, t))
             failures.append((t, f"HTTP {e.code} {e.reason}"))
             continue
         except Exception as e:                             # noqa: BLE001
+            timings.append((time.monotonic() - started, t))
             failures.append((t, f"{type(e).__name__}: {str(e)[:110]}"))
             continue
+        timings.append((time.monotonic() - started, t))
 
         bare = t.split("?")[0]
         check = EXPECT.get(bare)
@@ -236,6 +242,15 @@ def main() -> int:
     except Exception as e:                                 # noqa: BLE001
         failures.append(("/streetview/image/{name}", f"{type(e).__name__}: {e}"))
 
+    # The slowest endpoints, reported every run. A district sweep once took
+    # long enough to hit nginx's 60-second upstream timeout on the full stack
+    # while passing here against the API directly, with no number anywhere
+    # showing it was close. This does not fail the check; it makes the margin
+    # visible before a proxy turns it into a 504.
+    print("  slowest:")
+    for secs, t in sorted(timings, reverse=True)[:5]:
+        print(f"    {secs:7.2f} s  {t}")
+    print()
     print(f"  {ok} ok, {len(failures)} failed")
     for t, why in failures:
         print(f"    FAIL {t}\n         {why}")
