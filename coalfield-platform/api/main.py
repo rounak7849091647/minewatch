@@ -313,9 +313,11 @@ def mine_detail(mine_id: int):
 
     grades = fetch("""
         SELECT g.id, g.code, g.quality_min, g.quality_max, g.basic_price,
+               mn.quality_label, mn.quality_unit,
                mg.is_primary, mg.share_pct
         FROM mine_master.mine_grade mg
         JOIN mine_master.mineral_grade g ON g.id = mg.grade_id
+        JOIN mine_master.mineral mn      ON mn.id = g.mineral_id
         WHERE mg.mine_id = %s ORDER BY mg.is_primary DESC, mg.share_pct DESC
     """, (mine_id,))
 
@@ -425,9 +427,24 @@ def mine_detail(mine_id: int):
 
     docs = fetch("""
         SELECT id, category, title, version, status, valid_until, uploaded_at,
+               page_count, ocr_status,
                (valid_until IS NOT NULL AND valid_until < CURRENT_DATE) AS expired
         FROM documents.document WHERE mine_id = %s ORDER BY category
     """, (mine_id,))
+    # Fields read out of each document's text, counted the way
+    # /documents/coverage and the discrepancy list read them -- on demand, via
+    # api/extraction.py -- since documents.extracted_field is not populated.
+    fields_by_doc = {}
+    for pg in fetch("""
+        SELECT pg.document_id, pg.page_no, pg.text
+        FROM documents.document_page pg
+        JOIN documents.document d ON d.id = pg.document_id
+        WHERE d.mine_id = %s AND pg.text IS NOT NULL
+    """, (mine_id,)):
+        fields_by_doc[pg["document_id"]] = (
+            fields_by_doc.get(pg["document_id"], 0)
+            + len(extr.extract(pg["text"], pg["page_no"])))
+    docs = [dict(d, fields=fields_by_doc.get(d["id"], 0)) for d in docs]
 
     penalties = fetch("""
         SELECT reason, amount, levied_on, paid
