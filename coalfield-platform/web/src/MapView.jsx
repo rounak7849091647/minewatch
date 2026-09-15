@@ -10,13 +10,16 @@ import GeoTIFFSource from 'ol/source/GeoTIFF'
 import WebGLTileLayer from 'ol/layer/WebGLTile'
 import TileWMS from 'ol/source/TileWMS'
 import GeoJSON from 'ol/format/GeoJSON'
-import { Style, Fill, Stroke, Circle as CircleStyle, Text } from 'ol/style'
+import { Style, Fill, Stroke, Circle as CircleStyle, Text, RegularShape } from 'ol/style'
 import { fromLonLat, toLonLat } from 'ol/proj'
 import { getRenderPixel } from 'ol/render'
 import ScaleLine from 'ol/control/ScaleLine'
 import MousePosition from 'ol/control/MousePosition'
 import { createStringXY } from 'ol/coordinate'
 import { defaults as defaultControls } from 'ol/control'
+import Draw from 'ol/interaction/Draw'
+import { getLength as sphereLength, getArea as sphereArea } from 'ol/sphere'
+import { unByKey } from 'ol/Observable'
 
 // Godavari Valley Coalfield, roughly centred
 const CENTRE = [79.6, 18.4]
@@ -264,7 +267,7 @@ function inBbox(lon, lat, bbox) {
   return lon >= bbox[0] && lon <= bbox[2] && lat >= bbox[1] && lat <= bbox[3]
 }
 
-const STATUS_COLOUR = {
+export const STATUS_COLOUR = {
   Producing:  ['rgba(15,118,110,0.38)', '#0f766e'],
   Developing: ['rgba(37,99,235,0.30)',  '#1d4ed8'],
   Suspended:  ['rgba(202,138,4,0.35)',  '#a16207'],
@@ -290,13 +293,71 @@ function mineStyle(feature, selectedId) {
 
 // Prospectivity verdicts, worst to best. Colour carries the ranking so the
 // map reads at a glance without a legend lookup.
-const VERDICT_COLOUR = {
+export const VERDICT_COLOUR = {
   'Prime':             ['rgba(21,128,61,0.45)',  '#14532d'],
   'Viable':            ['rgba(13,148,136,0.40)', '#0f766e'],
   'Marginal':          ['rgba(202,138,4,0.38)',  '#a16207'],
   'Constrained':       ['rgba(234,88,12,0.38)',  '#9a3412'],
   'Unprospective':     ['rgba(100,116,139,0.28)', '#475569'],
   'Insufficient data': ['rgba(148,163,184,0.22)', '#64748b'],
+}
+
+// ---- measurement ------------------------------------------------------
+//
+// Distances and areas are computed with ol/sphere, which measures on the
+// ellipsoid rather than on the projected plane. That distinction is not
+// pedantry here: Web Mercator inflates area by 1/cos(lat)^2, so at 18.4 N a
+// planar reading would come out about 11% high, and every figure this
+// platform puts in a notice is in hectares. A measure tool that disagreed
+// with the detectors by 11% would be worse than no measure tool, because
+// somebody would quote it.
+//
+// The detectors themselves scale degrees to metres about the local latitude
+// (see preview_server.py), so these two agree to well under a percent.
+
+/** Metres -> a string a person reads, with the unit that suits the size. */
+function fmtLength(m) {
+  if (!(m > 0)) return '0 m'
+  if (m < 1000) return `${m.toFixed(m < 100 ? 1 : 0)} m`
+  return `${(m / 1000).toFixed(2)} km`
+}
+
+/**
+ * Square metres -> hectares, which is the unit every finding on this platform
+ * is expressed in. Square kilometres are added alongside once the figure is
+ * large enough that hectares stop being easy to picture.
+ */
+function fmtArea(m2) {
+  if (!(m2 > 0)) return '0 ha'
+  const ha = m2 / 10000
+  if (ha < 0.01) return `${m2.toFixed(0)} m²`
+  if (ha < 1000) return `${ha.toFixed(2)} ha`
+  return `${ha.toFixed(0)} ha (${(m2 / 1e6).toFixed(2)} km²)`
+}
+
+/**
+ * The reading for a sketch, whichever kind it is.
+ *
+ * A sketch with no extent yet returns nothing rather than "0 ha". The first
+ * click of a new measurement creates a degenerate geometry, and a readout
+ * reading zero at that moment looks like a broken tool rather than an empty
+ * one -- the caller shows its own prompt instead.
+ */
+export function measurementOf(geom) {
+  if (!geom) return ''
+  const type = geom.getType()
+  if (type === 'Polygon') {
+    const a = sphereArea(geom)
+    const p = sphereLength(geom)
+    if (!(a > 0) && !(p > 0)) return ''
+    return `${fmtArea(a)}  ·  perimeter ${fmtLength(p)}`
+  }
+  if (type === 'LineString') {
+    const l = sphereLength(geom)
+    if (!(l > 0)) return ''
+    return fmtLength(l)
+  }
+  return ''
 }
 
 export { IMAGERY, MAX_ZOOM }
@@ -306,6 +367,8 @@ export default function MapView({
   scanMode, onScan, onSelectBlock, imagery = 'esri', onZoom,
   onRasterError,
   flyTo, flyZoom, localRaster,
+  measure = 'off', measureNonce = 0, onMeasure, onMeasureCount,
+  onSelectPanorama,
 }) {
   const elRef = useRef(null)
   const mapRef = useRef(null)
@@ -313,6 +376,8 @@ export default function MapView({
   const swipeRef = useRef(swipe)
   const selectedRef = useRef(selectedId)
   const scanRef = useRef(scanMode)
+  const measureRef = useRef(measure)
+  const drawRef = useRef(null)
   const satRef = useRef(null)
   const localRef = useRef(null)
   const rasterRef = useRef(null)
@@ -325,8 +390,9 @@ export default function MapView({
   swipeRef.current = swipe
   selectedRef.current = selectedId
   scanRef.current = scanMode
+  measureRef.current = measure
   cbRef.current = { onScan, onSelectBlock, onSelectMine, onZoom,
-                    onRasterError }
+                    onRasterError, onMeasureCount, onSelectPanorama }
   imageryRef.current = imagery
 
   // ---- one-time map construction -------------------------------------
@@ -526,6 +592,38 @@ export default function MapView({
       }),
     }))
 
+    // Ad-hoc measurement. Kept visually distinct from every data layer --
+    // solid magenta against a palette that is otherwise earth tones, reds and
+    // blues -- because a measurement is something the user drew, not
+    // something the platform is asserting about the ground. Confusing the two
+    // on a compliance map would be a genuine problem.
+    const measure = mk('measure', (f) => {
+      const geom = f.getGeometry()
+      const label = measurementOf(geom)
+      return new Style({
+        fill: new Fill({ color: 'rgba(217,70,239,0.12)' }),
+        stroke: new Stroke({ color: '#a21caf', width: 2.5 }),
+        image: new CircleStyle({
+          radius: 4,
+          fill: new Fill({ color: '#a21caf' }),
+          stroke: new Stroke({ color: '#fff', width: 1.5 }),
+        }),
+        text: label
+          ? new Text({
+            text: label,
+            font: '600 12px sans-serif',
+            fill: new Fill({ color: '#701a75' }),
+            stroke: new Stroke({ color: '#fff', width: 3.5 }),
+            overflow: true,
+            // Sit the reading above a line and inside a polygon, so it does
+            // not land under the cursor while the shape is being drawn.
+            placement: 'point',
+            offsetY: geom && geom.getType() === 'LineString' ? -12 : 0,
+          })
+          : undefined,
+      })
+    })
+
     // Real Sentinel-2 detections. Deliberately a different colour from every
     // synthetic layer: this is observed ground, and it must not be mistaken
     // for one of the invented leases.
@@ -550,6 +648,61 @@ export default function MapView({
       stroke: new Stroke({ color: '#4c1d95', width: 2 }),
     }))
 
+    // 360 panoramas: a pin where the camera stood, and a short sight line
+    // along the recorded heading so the map says which way the picture
+    // faces before anyone opens it. Synthetic pictures get a hollow grey pin;
+    // a field photograph gets a solid one. Seen from coalfield zoom, the
+    // difference between "somebody stood here" and "software drew this" has
+    // to be visible without a click.
+    const panoStyleCache = {}
+    const panoramas = mk('panoramas', (f) => {
+      const synthetic = !!f.get('synthetic')
+      const heading = f.get('heading_deg')
+      const key = `${synthetic}|${heading}`
+      if (!panoStyleCache[key]) {
+        const pin = new Style({
+          image: new CircleStyle({
+            radius: 7,
+            fill: new Fill({ color: synthetic ? '#ffffff' : '#0e7490' }),
+            stroke: new Stroke({ color: synthetic ? '#64748b' : '#ffffff', width: 2.5 }),
+          }),
+          zIndex: 2,
+        })
+        const out = [pin]
+        if (typeof heading === 'number') {
+          // RegularShape rotation is clockwise from up, which is a compass
+          // bearing, so the recorded heading is used as it is.
+          out.push(new Style({
+            image: new RegularShape({
+              points: 3, radius: 7, displacement: [0, 12],
+              rotation: (heading * Math.PI) / 180, rotateWithView: true,
+              fill: new Fill({ color: synthetic ? '#64748b' : '#0e7490' }),
+            }),
+            zIndex: 1,
+          }))
+        }
+        panoStyleCache[key] = out
+      }
+      return panoStyleCache[key]
+    })
+
+    // How many measurements are on the map. The Clear control keys off this
+    // rather than off the live readout: tearing the interaction down aborts
+    // the sketch, and keying off the readout meant a finished measurement
+    // stayed drawn with nothing left on screen able to remove it.
+    {
+      const ms = srcRef.current.measure
+      if (ms) {
+        const report = () => {
+          const cb = cbRef.current
+          cb.onMeasureCount && cb.onMeasureCount(ms.source.getFeatures().length)
+        }
+        ms.source.on('addfeature', report)
+        ms.source.on('removefeature', report)
+        ms.source.on('clear', report)
+      }
+    }
+
     const map = new Map({
       target: elRef.current,
       layers: [
@@ -560,6 +713,13 @@ export default function MapView({
         change, changeOutside, realChange, imported, realSites,
         scan, available, boreholes,
         buffer, overlaps, violation, versions, dgps,
+        // Pins above the analysis fills, so a panorama standing on flagged
+        // ground stays clickable when the finding is drawn over it.
+        panoramas,
+        // Measurement sits above everything: it is drawn on top of whatever
+        // is being measured, and its label has to stay readable over a
+        // saturated analysis fill.
+        measure,
       ],
       view: new View({ center: fromLonLat(CENTRE), zoom: ZOOM, maxZoom: MAX_ZOOM }),
       controls: defaultControls().extend([
@@ -601,11 +761,25 @@ export default function MapView({
     // ---- identify -------------------------------------------------------
     map.on('singleclick', (evt) => {
       const cb = cbRef.current
+      // Measuring owns the click entirely. Without this the vertex that ends
+      // a segment also selects whatever mine is under it, so the panel opens
+      // over the shape being drawn and the map flies away mid-measurement.
+      if (measureRef.current && measureRef.current !== 'off') return
       // Scan mode wins: the whole point is to interrogate ground that has
       // nothing on it, so a click must not be swallowed by a feature.
       if (scanRef.current) {
         const [lon, lat] = toLonLat(evt.coordinate)
         cb.onScan && cb.onScan(lon, lat)
+        return
+      }
+      // A panorama pin is checked before the mine it stands in. The pin is a
+      // few pixels inside a polygon hundreds of pixels wide, so if the mine
+      // were tested first no pin inside a lease could ever be opened.
+      const pano = map.forEachFeatureAtPixel(evt.pixel, (f, layer) =>
+        layer && layer.get('key') === 'panoramas' ? f : undefined,
+      { hitTolerance: Math.max(HIT, 4) })
+      if (pano && cb.onSelectPanorama) {
+        cb.onSelectPanorama(pano.getProperties())
         return
       }
       const mine = map.forEachFeatureAtPixel(evt.pixel, (f, layer) =>
@@ -620,12 +794,17 @@ export default function MapView({
 
     map.on('pointermove', (evt) => {
       if (evt.dragging) return
+      if (measureRef.current && measureRef.current !== 'off') {
+        map.getTargetElement().style.cursor = 'crosshair'
+        return
+      }
       if (scanRef.current) {
         map.getTargetElement().style.cursor = 'crosshair'
         return
       }
       const hit = map.forEachFeatureAtPixel(evt.pixel, (f, l) =>
-        l && (l.get('key') === 'mines' || l.get('key') === 'blocks'))
+        l && (l.get('key') === 'mines' || l.get('key') === 'blocks'
+              || l.get('key') === 'panoramas'))
       map.getTargetElement().style.cursor = hit ? 'pointer' : ''
     })
 
@@ -778,6 +957,89 @@ export default function MapView({
     depthRef.current = cfg.fallbackMaxZoom
     sat.setSource(overzoomXYZ(cfg, depthRef.current))
   }, [imagery])
+
+  // ---- measure tool ----------------------------------------------------
+  //
+  // The interaction is created and destroyed with the mode rather than kept
+  // around disabled, because a live Draw swallows pointer events even when it
+  // is not drawing -- which would quietly break identify and scan for anyone
+  // who used the ruler once and moved on.
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map) return
+
+    if (drawRef.current) {
+      map.removeInteraction(drawRef.current)
+      drawRef.current = null
+    }
+    if (measure === 'off') {
+      // Hand the cursor back; pointermove only resets it while a mode owns it.
+      const el = map.getTargetElement()
+      if (el) el.style.cursor = ''
+      return undefined
+    }
+
+    const entry = srcRef.current.measure
+    if (!entry) return undefined
+
+    const draw = new Draw({
+      source: entry.source,
+      type: measure === 'area' ? 'Polygon' : 'LineString',
+      style: new Style({
+        fill: new Fill({ color: 'rgba(217,70,239,0.10)' }),
+        stroke: new Stroke({ color: '#a21caf', width: 2, lineDash: [6, 4] }),
+        image: new CircleStyle({
+          radius: 4,
+          fill: new Fill({ color: '#fff' }),
+          stroke: new Stroke({ color: '#a21caf', width: 1.8 }),
+        }),
+      }),
+    })
+
+    // Report the reading as it is drawn, so the number moves with the cursor
+    // instead of only appearing once the shape is closed.
+    //
+    // `tearing` separates a user abandoning a sketch from the interaction
+    // being pulled out from under one. Removing an interaction mid-sketch
+    // fires drawabort, and treating that as a user abort blanked the readout
+    // every time the tool was switched off -- taking the Clear control with
+    // it while the finished shape was still on the map.
+    let unlisten = null
+    let tearing = false
+    draw.on('drawstart', (evt) => {
+      const geom = evt.feature.getGeometry()
+      const emit = () => onMeasure && onMeasure(measurementOf(geom))
+      emit()
+      unlisten = geom.on('change', emit)
+    })
+    draw.on('drawend', (evt) => {
+      if (unlisten) { unByKey(unlisten); unlisten = null }
+      onMeasure && onMeasure(measurementOf(evt.feature.getGeometry()))
+    })
+    draw.on('drawabort', () => {
+      if (unlisten) { unByKey(unlisten); unlisten = null }
+      if (!tearing) onMeasure && onMeasure('')
+    })
+
+    map.addInteraction(draw)
+    drawRef.current = draw
+
+    return () => {
+      tearing = true
+      if (unlisten) unByKey(unlisten)
+      map.removeInteraction(draw)
+      if (drawRef.current === draw) drawRef.current = null
+    }
+  }, [measure, onMeasure])
+
+  // Clearing is driven by a counter rather than a boolean, so pressing Clear
+  // twice works the second time as well.
+  useEffect(() => {
+    if (!measureNonce) return
+    const entry = srcRef.current.measure
+    if (entry) entry.source.clear()
+    onMeasure && onMeasure('')
+  }, [measureNonce])
 
   useEffect(() => { mapRef.current && mapRef.current.render() }, [swipe])
   useEffect(() => {

@@ -254,6 +254,25 @@ whoever is relying on the number.
   boreholes, click-to-scan on arbitrary ground, ranked prospect table
 - **Reports** — three print-ready documents and four CSV extracts, generated
   client-side so they work in both builds
+- **Legend** — keyed to what is actually on screen, listing only the layers
+  currently drawn. Swatches are imported from the map's own palette rather
+  than retyped, so it cannot state a colour the map does not draw
+- **Measure** — click-to-measure distance and area on any ground, reported in
+  hectares alongside metres. Computed on the ellipsoid with `ol/sphere`, not
+  on the projected plane: Web Mercator inflates area by 1/cos²(lat), which at
+  18.4 N is about 11%, and a ruler that disagreed with the detectors by 11%
+  would be quoted at some point
+- **360° street-level view** — pins where a 360 camera stood; click one and
+  look around the pit in an in-browser viewer (Pannellum, MIT). No street-view
+  service and no API key: the pictures are the platform's own, served by its
+  own backend, so it works with the internet unplugged. A short arrow on each
+  pin shows the camera's recorded heading and the viewer's compass uses the
+  same bearing, or is switched off when the camera recorded none.
+  Jurisdiction-locked roles only see pins for mines they can see. Field photos
+  are added with `data/ingest_panoramas.py`, which reads position and heading
+  from the camera's EXIF; the six demo pictures are drawn by
+  `data/generate_panoramas.py`, stamped SYNTHETIC in every direction. See
+  `data/panoramas/README.md`
 - **Coordinate readout** on hover, scale bar
 
 **Nothing returns a bare score.** Every flag carries the arithmetic that
@@ -319,12 +338,12 @@ live capabilities document beats describing OGC compliance on a slide.
 Be precise about this; do not assume the stack works.
 
 **Verified statically:**
-- Frontend builds clean — `vite build`, 275 modules, 529 kB
+- Frontend builds clean — `vite build`, 375 modules, 763 kB
 - All four Python files compile; `init-geoserver.sh` passes `bash -n`
 - Seed SQL: balanced parentheses, valid UTF-8
 - **Every seed `INSERT` matches a real table and real columns in the schema**
 - **Every relation the API queries exists in the schema** (29 tables + 10 views)
-- **Geometry: 703 polygons, 0 self-intersecting, all rings closed; 5/5 planted
+- **Geometry: 1,188 polygons, 0 self-intersecting, all rings closed; 5/5 planted
   overlaps, 6/6 dumps outside, 6/6 pits beyond and 4/4 subsidence exposures
   confirmed geometrically real** (`python data/validate_seed.py`)
 
@@ -800,10 +819,43 @@ four exit non-zero, and `.github/workflows/ci.yml` runs every one.
 
 | | Proves | Needs |
 |---|---|---|
-| `validate_seed.py` | Geometry closes and does not self-intersect, **and** every planted violation is genuinely in the data — a detector that finds nothing because the data is empty passes a naive test | nothing |
+| `validate_seed.py` | Geometry closes and does not self-intersect, **and** every planted violation is genuinely in the data — a detector that finds nothing because the data is empty passes a naive test. An empty table is now a **failure**, not a pass | nothing |
 | `check_api_parity.py` | Both backends serve the same routes in both directions; every table and column the SQL names exists in the schema; the shared modules really are shared | nothing |
-| `check_api_runtime.py` | All **71 handlers execute** and the **82 SQL statements they build** parse as PostgreSQL | nothing |
-| `check_api_live.py` | **72 endpoints answer against a real server**, 11 of them content-checked so a 200 returning an empty list still fails | a database |
+| `check_api_runtime.py` | All **81 handlers execute** and the **97 SQL statements they build** parse as PostgreSQL | nothing |
+| `check_api_live.py` | **81 endpoints answer against a real server**, **55 of them content-checked** so a 200 returning an empty list still fails | a database |
+
+**One blind spot found in the validator itself.** The table list named
+`spatial.coal_seam`, which the multi-mineral migration had renamed to
+`spatial.ore_seam`. The extractor found nothing under the old name and the run
+printed `ok  spatial.coal_seam  0 polygons` — so **401 seam polygons went
+unchecked for closure and self-intersection** while the suite reported success.
+A validator that certifies ground it never looked at is worse than no
+validator, because the green line is believed. Coverage went from 787 polygons
+to 1,188 once the name was corrected, and an empty table now fails outright so
+the next rename announces itself instead of going quiet.
+
+**Every check in this ladder now proves it looked at something.** The failure
+that motivated it is subtle and it had already happened twice: a check whose
+extraction pattern stops matching does not fail, it finds nothing, and finding
+nothing is indistinguishable from finding no problems. `validate_seed.py`
+printed `ok  spatial.coal_seam  0 polygons` for a table that no longer existed.
+`check_api_live.py` accepted a 200 carrying an empty list on 70 of its 81
+endpoints.
+
+So each stage now asserts its own inputs before trusting its own conclusions:
+
+| Guard | What it prevents |
+|---|---|
+| seed tables must be non-empty | certifying geometry for a table renamed out from under the validator |
+| schema must parse to >20 tables, >5 views | every downstream set-difference silently comparing against nothing |
+| routes must be extracted on both sides | "route parity (0 API / 0 preview)" reading as agreement |
+| table references must be found | the identifier-existence check having no identifiers to check |
+| `_finding_for()` must be located | the notice-grounds check quietly examining zero clauses |
+| route discovery must find >40 handlers | "driving 0 routes" reporting a clean run of nothing |
+| SQL capture must intercept >50 statements | "0 invalid" when the stubs stopped intercepting at all |
+
+Each guard was verified by breaking the thing it guards and confirming the
+suite turns red -- a guard nobody has seen fail is itself unverified.
 
 The reason for this ladder is that `api/main.py` was written on a machine with
 no PostgreSQL and no Docker, so for a long time nothing had executed it. The
@@ -832,6 +884,22 @@ python data/check_api_parity.py
 python data/check_api_runtime.py
 python data/check_api_live.py        # needs a running API
 ```
+
+**What the live checker now asserts.** Content coverage went from 11 endpoints
+to 55, because "answered 200" is not the same as "answered with the data". The
+eight planted violations are asserted at their **exact documented counts** --
+5 boundary conflicts, 6 pits beyond, 6 dumps outside, 4 subsidence exposures,
+7 stripping collapses, and grade slippage across exactly 8 mines. Those numbers
+are already published in this README as the demonstration contract, and
+`validate_seed.py` proves the same cases are geometrically real, so two
+independent paths now have to agree on every one of them: the geometry says the
+overlap exists, and the API says it is being reported. A join that quietly
+stopped matching used to pass here; it now names the endpoint and prints
+`returned 0 rows, expected 6`.
+
+If one of those counts changes, that is the check working. Regenerating with a
+different seed or editing the generator is a deliberate decision, and the
+counts in this file move with it.
 
 ---
 

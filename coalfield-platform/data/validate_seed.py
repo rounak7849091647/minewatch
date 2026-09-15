@@ -219,7 +219,7 @@ def main():
     tables = {
         "spatial.mine_boundary":    extract(sql, "spatial.mine_boundary"),
         "spatial.working_pit":      extract(sql, "spatial.working_pit"),
-        "spatial.coal_seam":        extract(sql, "spatial.coal_seam"),
+        "spatial.ore_seam":         extract(sql, "spatial.ore_seam"),
         "spatial.ob_dump":          extract(sql, "spatial.ob_dump"),
         "spatial.subsidence_zone":  extract(sql, "spatial.subsidence_zone"),
         "spatial.forest_diversion": extract(sql, "spatial.forest_diversion"),
@@ -237,9 +237,23 @@ def main():
                 bad_close.append(rid)
             elif not ring_is_simple(ring):
                 bad_simple.append(rid)
-        status = "ok" if not (bad_close or bad_simple) else "FAIL"
+        # An empty table is a FAILURE, not a pass. Every table listed here is
+        # seeded by the generator, so nought rows means the name no longer
+        # matches the schema -- and a validator that reports "ok  0 polygons"
+        # is worse than no validator, because it certifies ground it never
+        # looked at. This is not hypothetical: the multi-mineral migration
+        # renamed spatial.coal_seam to spatial.ore_seam, the list here was not
+        # updated, and 401 seam polygons went unchecked for closure and
+        # self-intersection while the run reported ok.
+        empty = not rows
+        status = "ok" if not (bad_close or bad_simple or empty) else "FAIL"
         print(f"  {status:<4} {name:<26} {len(rows):>4} polygons"
-              f"{'' if status == 'ok' else f'  unclosed={bad_close} self-intersecting={bad_simple}'}")
+              f"{'  NO ROWS - table missing or renamed in the schema' if empty else ''}"
+              f"{'' if status == 'ok' or empty else f'  unclosed={bad_close} self-intersecting={bad_simple}'}")
+        if empty:
+            failures.append(
+                f"{name}: no rows extracted - the table is absent from the seed, "
+                f"so nothing was validated")
         if bad_close:
             failures.append(f"{name}: unclosed rings {bad_close}")
         if bad_simple:

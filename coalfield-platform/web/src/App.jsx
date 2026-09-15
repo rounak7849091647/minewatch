@@ -1,5 +1,7 @@
 import { useEffect, useState, useCallback, useRef } from 'react'
 import MapView, { IMAGERY, AVAILABLE_IMAGERY } from './MapView'
+import Legend from './Legend'
+import StreetView from './StreetView'
 import MinePanel from './MinePanel'
 import ProspectPanel from './ProspectPanel'
 import Dashboard from './Dashboard'
@@ -28,6 +30,7 @@ const LAYER_DEFS = [
   { key: 'habitation',    label: 'Habitation',            swatch: '#78350f' },
   { key: 'blocks',        label: 'Prospect blocks',       swatch: '#15803d' },
   { key: 'boreholes',     label: 'Exploration boreholes', swatch: '#0f172a' },
+  { key: 'panoramas',     label: '360° street-level photos', swatch: '#0e7490' },
 ]
 
 // Analysis kinds that map onto a statutory ground, and can therefore be
@@ -41,6 +44,7 @@ const DEFAULT_OPACITY = {
   overlaps: 1, violation: 1, buffer: 1, versions: 1, seams: 0, dgps: 1,
   scan: 1, available: 1, sweep: 0.85, change: 0.9, change_outside: 1,
   real_change: 0.85, imported: 0.85, real_sites: 0.95,
+  panoramas: 1,
 }
 
 // Phone layout is a different layout, not a narrower one. The controls become a
@@ -116,6 +120,16 @@ export default function App() {
 
   // Prospectivity
   const [scanMode, setScanMode] = useState(false)
+  // Measure mode: 'off' | 'line' | 'area'. The nonce drives clearing, because
+  // a boolean only fires the effect on the first press.
+  const [measure, setMeasure] = useState('off')
+  const [measureNonce, setMeasureNonce] = useState(0)
+  const [measureText, setMeasureText] = useState('')
+  const [measureCount, setMeasureCount] = useState(0)
+  // The open 360 panorama, and every catalogued one so the viewer can offer
+  // the nearest others without another request.
+  const [panorama, setPanorama] = useState(null)
+  const [panoramas, setPanoramas] = useState([])
   const [scanRadius, setScanRadius] = useState(1500)
   const [sweepCell, setSweepCell] = useState(2)
   const [assessment, setAssessment] = useState(null)
@@ -204,6 +218,36 @@ export default function App() {
       filters.area_id, filters.status, filters.mine_type])
 
   useEffect(() => { reloadMines() }, [reloadMines])
+
+  // ---- 360 panoramas ---------------------------------------------------
+  // Loaded on its own rather than added to the reference-layer batch below:
+  // that batch fails as a unit, and a missing panorama folder must not take
+  // the forest and habitation layers down with it.
+  const [panoramaCatalogue, setPanoramaCatalogue] = useState([])
+  useEffect(() => {
+    api.panoramaLayer()
+      .then((gj) => setPanoramaCatalogue(gj.features || []))
+      .catch(() => { /* none catalogued, or an older backend */ })
+  }, [])
+
+  // Jurisdiction applies to pictures too. A field officer's mine layer is
+  // already scoped to their district, so a panorama is shown only when its
+  // mine is in that layer -- otherwise pins would leak the ground of mines the
+  // role cannot see. Keying off the loaded layer, rather than repeating the
+  // role rule here, means there is one definition of "visible to this role".
+  // A panorama tied to no mine is not about a lease and is shown to everyone.
+  useEffect(() => {
+    const visible = new Set((layers.mines?.features || [])
+      .map((f) => Number(f.properties?.id)))
+    const feats = panoramaCatalogue.filter((f) => {
+      const mid = f.properties?.mine_id
+      return mid == null || visible.has(Number(mid))
+    })
+    setLayers((prev) => ({ ...prev, panoramas: { type: 'FeatureCollection', features: feats } }))
+    setPanoramas(feats.map((f) => f.properties))
+    setPanorama((open) => (open && open.mine_id != null && !visible.has(Number(open.mine_id))
+      ? null : open))
+  }, [panoramaCatalogue, layers.mines])
 
   // ---- static layers ---------------------------------------------------
   useEffect(() => {
@@ -929,6 +973,7 @@ export default function App() {
                 onClick={() => {
                   // Arming the scan and then leaving the drawer over the map
                   // means there is no map left to tap.
+                  setMeasure('off')
                   setScanMode((v) => !v)
                   closeNav()
                 }}
@@ -964,6 +1009,47 @@ export default function App() {
             <button className="tool" onClick={showSeams} disabled={busy || !selectedId}>
               Show coal seams
             </button>
+
+            {/* Measure. Hectares are the unit every finding on this platform is
+                expressed in, and until now there was no way to check one
+                against the ground. Arming it disarms scan: both own the click,
+                and leaving each other armed makes the next tap ambiguous. */}
+            <div className="measrow">
+              <button
+                className={`tool ${measure === 'line' ? 'armed' : ''}`}
+                onClick={() => {
+                  setScanMode(false)
+                  setMeasure((m) => (m === 'line' ? 'off' : 'line'))
+                }}
+              >
+                {measure === 'line' ? 'Measuring…' : 'Measure distance'}
+              </button>
+              <button
+                className={`tool ${measure === 'area' ? 'armed' : ''}`}
+                onClick={() => {
+                  setScanMode(false)
+                  setMeasure((m) => (m === 'area' ? 'off' : 'area'))
+                }}
+              >
+                {measure === 'area' ? 'Measuring…' : 'Measure area'}
+              </button>
+            </div>
+            {measure !== 'off' && (
+              <p className="hint">
+                Click to place points, double-click to finish. Measured on the
+                ellipsoid, so hectares agree with the detectors.
+              </p>
+            )}
+            {(measure !== 'off' || measureCount > 0) && (
+              <button
+                className="tool ghost"
+                onClick={() => { setMeasure('off'); setMeasureNonce((n) => n + 1) }}
+              >
+                {measureCount > 0
+                  ? `Clear ${measureCount} measurement${measureCount === 1 ? '' : 's'}`
+                  : 'Clear measurements'}
+              </button>
+            )}
             {analysis && <button className="tool ghost" onClick={clearAnalysis}>Clear analysis</button>}
           </section>
 
@@ -1005,7 +1091,30 @@ export default function App() {
                 localRaster={localRaster}
                 onRasterError={setRasterError}
                 flyZoom={flyZoom}
+                measure={measure}
+                measureNonce={measureNonce}
+                onMeasure={setMeasureText}
+                onMeasureCount={setMeasureCount}
+                onSelectPanorama={setPanorama}
               />
+              <Legend
+                layers={layers}
+                analysisLayers={analysisLayers}
+                opacity={opacity}
+              />
+              {panorama && (
+                <StreetView
+                  panorama={panorama}
+                  all={panoramas}
+                  onOpen={setPanorama}
+                  onClose={() => setPanorama(null)}
+                  onShowOnMap={(p) => {
+                    setFlyZoom(17)
+                    setFlyTo([p.lon, p.lat])
+                    setPanorama(null)
+                  }}
+                />
+              )}
               {/* With the controls in a drawer there is nothing on screen to say
                   the scan is armed, so the tap that follows looks like it did
                   nothing until the result appears. */}
@@ -1013,6 +1122,17 @@ export default function App() {
                 <div className="armedbar">
                   <span>Tap anywhere on the map to scan {scanRadius} m around it</span>
                   <button onClick={() => setScanMode(false)}>Cancel</button>
+                </div>
+              )}
+              {/* The reading follows the cursor while the shape is being drawn.
+                  Putting it over the map rather than in the sidebar matters on
+                  a phone, where the sidebar is a closed drawer. */}
+              {measure !== 'off' && (
+                <div className="measbar">
+                  <span className="measval">{measureText || (measure === 'area'
+                    ? 'Click to outline an area'
+                    : 'Click to start measuring')}</span>
+                  <button onClick={() => setMeasure('off')}>Done</button>
                 </div>
               )}
               {busy && <div className="working">Working…</div>}

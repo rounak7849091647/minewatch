@@ -127,8 +127,26 @@ def main() -> int:
     print("MineWatch — static checks on the PostGIS API\n")
     print(f"  schema: {len(tables)} tables, {len(views)} views\n")
 
+    # ---- 0. the inputs actually parsed -----------------------------------
+    #
+    # Every check below is a set difference, and a set difference against an
+    # empty set is empty -- which reads as "no problems found". So if a pattern
+    # here stops matching, this file becomes an expensive way to print PASSED.
+    # That is not hypothetical: validate_seed.py was checking nothing at all
+    # for spatial.ore_seam because the table had been renamed under it, and it
+    # reported ok. These guards make an empty extraction a failure, so the next
+    # refactor that outruns a pattern says so instead of going quiet.
+    check(f"schema parsed ({len(tables)} tables, {len(views)} views)",
+          len(tables) > 20 and len(views) > 5,
+          "the CREATE TABLE / CREATE VIEW patterns matched almost nothing - "
+          "01_schema.sql changed shape and every check below is now vacuous")
+
     # ---- 1. route parity -------------------------------------------------
     a, p = api_routes(api_src), preview_routes(prev_src)
+    check(f"routes were extracted ({len(a)} API / {len(p)} preview)",
+          len(a) > 40 and len(p) > 40,
+          "the @app.get / preview route patterns matched almost nothing, so "
+          "'route parity' below compares two empty sets and cannot fail")
     only_preview = sorted(p - a)
     only_api = sorted(a - p)
     check(f"route parity ({len(a)} API / {len(p)} preview)",
@@ -142,6 +160,10 @@ def main() -> int:
     known = set(tables) | set(views)
     refs = set(re.findall(r"(?:FROM|JOIN|INTO|UPDATE)\s+(\w+\.\w+)", api_src))
     unknown = sorted(r for r in refs if r not in known)
+    check(f"table references were found ({len(refs)} distinct)",
+          len(refs) > 20,
+          "the FROM/JOIN/INTO pattern matched almost nothing in api/main.py, "
+          "so the existence check below has nothing to verify")
     check(f"tables referenced by the API exist ({len(refs)} distinct)",
           not unknown, "unknown: " + ", ".join(unknown))
 
@@ -194,13 +216,21 @@ def main() -> int:
                 if tok not in views[vname]:
                     view_col_bad.append(
                         vname + " has no column " + tok)
+    # Renaming _finding_for() would leave `ff` None, skip the loop entirely and
+    # still print ok -- switching off the one check the comment above calls the
+    # place the bug class actually lives.
+    check("the notice-grounds check found _finding_for()",
+          ff is not None,
+          "api/main.py no longer defines _finding_for(), so the grounds check "
+          "examined nothing - repoint the pattern at its new name")
     check("notice grounds filter on columns that exist",
           not view_col_bad, chr(10).join(sorted(set(view_col_bad))))
 
     # ---- 4. shared modules are actually shared ---------------------------
     for mod, why in (("ogc", "the OGC/STAC catalogue"),
                      ("prospectivity", "the prospectivity scorer"),
-                     ("volumetry", "the pit volume arithmetic")):
+                     ("volumetry", "the pit volume arithmetic"),
+                     ("streetview", "the 360 panorama catalogue")):
         in_api = re.search(rf"^import {mod}\b", api_src, re.M) is not None
         in_prev = re.search(rf"^import {mod}\b", prev_src, re.M) is not None
         check(f"{why} is imported by both backends", in_api and in_prev,
