@@ -55,13 +55,21 @@ services:
       start_period: 60s
 
   api:
-    build: ./api
+    # Built from this directory, because the API reads data/ as well as api/.
+    # See the header of api/Dockerfile.
+    build:
+      context: .
+      dockerfile: api/Dockerfile
     container_name: coalwatch-api
     depends_on:
       postgis:
         condition: service_healthy
     environment:
       DATABASE_URL: postgresql://coal:coal@postgis:5432/coalwatch
+    volumes:
+      # Drone rasters are gitignored and far too large to bake in. Mounted
+      # read-only; the image carries only their manifest.
+      - ./data/imagery:/app/data/imagery:ro
     ports:
       - "8000:8000"
     healthcheck:
