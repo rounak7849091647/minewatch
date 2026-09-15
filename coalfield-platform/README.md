@@ -41,7 +41,7 @@ GeoServer WMS, so skipping it leaves the offline mode blank.
 | GeoServer admin | http://localhost:8080/geoserver (`admin` / `geoserver`) |
 | WMS capabilities | http://localhost:8080/geoserver/minewatch/wms?service=WMS&version=1.3.0&request=GetCapabilities |
 | WFS capabilities | http://localhost:8080/geoserver/minewatch/wfs?service=WFS&version=2.0.0&request=GetCapabilities |
-| PostGIS | `localhost:5432` — `coal` / `coal` / `minewatch` |
+| PostGIS | `localhost:5432` — `coal` / `coal` / `coalwatch` (the name docker-compose.yml and the GeoServer script use; CI's own service container calls it `minewatch`) |
 
 Frontend development with hot reload:
 
@@ -363,16 +363,24 @@ Be precise about this; do not assume the stack works.
 - Spot-checked against Shapely directly: the pit-beyond geometry is exactly
   `pit.difference(boundary)` — inside the pit, not touching the boundary
 
-**STILL NOT verified — no Docker, Podman, WSL or PostgreSQL on the build
-machine:**
-- The schema actually applying in PostGIS
-- The ten SQL views returning what their Python equivalents return
-- GeoServer layer registration, styling, and WMS rendering
-- The offline base map, which is served by GeoServer
+**Verified against real PostGIS, in CI** (the `postgis` job, green on `main`
+since 19 Aug 2026): the schema and seed load, every view resolves when
+queried, and the API answers every endpoint against real data. Getting there
+found four real defects — stale view columns, an import failure, SRID-0
+geometry and a literal `%` in SQL — none reachable by a static check.
 
-**First task for whoever picks this up:** start Docker, bring the stack up, run
-the init script, and confirm those four. Expect the views to need a fix or two
-on first contact — they are the part no static check reaches.
+**Still NOT verified anywhere:**
+- The Docker images and `docker-compose.yml` as a whole. The API image was
+  broken until phase 0: it copied 2 of the 8 API modules and could not start.
+  Fixed, and `data/check_dockerfile.py` now proves the image contents.
+- GeoServer layer registration, styling and WMS rendering
+- The offline base map, which is served by GeoServer
+- That the PostGIS backend's responses have the same shapes as the preview
+  server's (`data/contract.py check --base`)
+
+All four are covered by CI jobs added in phase 0 (`stack`, and a contract step
+in `postgis`) that have **not yet run**: the workflow runs on pushes to `main`
+and on pull requests, not on branch pushes.
 
 ---
 
@@ -814,15 +822,17 @@ python data/detect_real.py --years 5
 
 ## Checks
 
-Four, in increasing order of cost and decreasing order of forgiveness. All
-four exit non-zero, and `.github/workflows/ci.yml` runs every one.
+Six, in increasing order of cost and decreasing order of forgiveness. All
+exit non-zero, and `.github/workflows/ci.yml` runs every one.
 
 | | Proves | Needs |
 |---|---|---|
+| `check_dockerfile.py` | The API image carries every module and data file the API uses: replays the Dockerfile's `COPY` lines into a temp directory and imports the API from inside it | nothing |
+| `contract.py check` | Routes and parameters match `contract/openapi.json`; with `--base`, every response matches its frozen shape | nothing; a server for shapes |
 | `validate_seed.py` | Geometry closes and does not self-intersect, **and** every planted violation is genuinely in the data — a detector that finds nothing because the data is empty passes a naive test. An empty table is now a **failure**, not a pass | nothing |
 | `check_api_parity.py` | Both backends serve the same routes in both directions; every table and column the SQL names exists in the schema; the shared modules really are shared | nothing |
-| `check_api_runtime.py` | All **81 handlers execute** and the **97 SQL statements they build** parse as PostgreSQL | nothing |
-| `check_api_live.py` | **81 endpoints answer against a real server**, **55 of them content-checked** so a 200 returning an empty list still fails | a database |
+| `check_api_runtime.py` | All **83 handlers execute** and the **97 SQL statements they build** parse as PostgreSQL | nothing |
+| `check_api_live.py` | **83 endpoints answer against a real server**, **56 of them content-checked** so a 200 returning an empty list still fails, plus a real panorama fetched and a path-traversal attempt refused | a database |
 
 **One blind spot found in the validator itself.** The table list named
 `spatial.coal_seam`, which the multi-mineral migration had renamed to
@@ -883,7 +893,22 @@ python data/validate_seed.py
 python data/check_api_parity.py
 python data/check_api_runtime.py
 python data/check_api_live.py        # needs a running API
+python data/check_dockerfile.py
+python data/contract.py check [--base http://127.0.0.1:8000]
 ```
+
+**The frozen contract.** `contract/openapi.json` is the specification the
+platform's Spring Boot services are built against. FastAPI's own OpenAPI
+document lists all 83 routes but declares a response type for **none** of
+them — every handler returns a plain dict, so every 200 is `"schema": {}`.
+`contract.py export` adds the shape of each JSON response, observed from a
+running backend: 82 of 83 operations carry one (the 83rd returns a JPEG).
+Keys present in every row are required; null is accepted anywhere and integer
+and decimal are one type, so the contract enforces structure rather than
+coincidences of the demo data. Its first export failed the unchanged API —
+GeoJSON `coordinates` nest to a depth set by the geometry type — so
+coordinates are now recorded only as "an array". Changing the contract is
+deliberate: re-export, review the diff, commit.
 
 **What the live checker now asserts.** Content coverage went from 11 endpoints
 to 55, because "answered 200" is not the same as "answered with the data". The
