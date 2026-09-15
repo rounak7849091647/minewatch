@@ -223,9 +223,20 @@ jobs:
       - name: Portal serves, and proxies the API
         # Through nginx on :5173 -- the path a browser takes. A broken
         # /api/ proxy blanks every layer while the API itself looks fine.
+        # Waits for nginx to listen first. Compose starts the web container
+        # only once the API is healthy, so the portal comes up after the step
+        # above has already passed; the first run of this job probed port
+        # 5173 in the same second nginx logged "start worker process" and
+        # failed on a refused connection, with the stack otherwise fine.
         run: |
-          curl -sf http://localhost:5173/ | grep -q '<div id="root">'
-          curl -sf http://localhost:5173/api/v1/health | grep -q '"status"'
+          for i in $(seq 1 30); do
+            curl -sf -o /dev/null http://localhost:5173/ && break
+            sleep 2
+          done
+          curl -sf http://localhost:5173/ | grep -q '<div id="root">' \
+            || { echo "::error::portal did not serve index.html"; docker compose logs --tail 80 web; exit 1; }
+          curl -sf http://localhost:5173/api/v1/health | grep -q '"status"' \
+            || { echo "::error::portal's /api proxy did not reach the API"; docker compose logs --tail 80 web api; exit 1; }
           echo "portal and proxy ok"
 
       - name: GeoServer publishes the layers

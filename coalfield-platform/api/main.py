@@ -1387,6 +1387,10 @@ def _gather_facts(geom_sql: str, params: tuple, mineral_id=None):
         grade = fetch_one("""
             SELECT code, basic_price FROM mine_master.mineral_grade
             WHERE mineral_id = %s AND %s BETWEEN quality_min AND quality_max
+            -- At a shared band edge the value is in the band it does not
+            -- exceed (api/grades.py). Without an ORDER BY, LIMIT 1 returned
+            -- whichever band the planner reached first.
+            ORDER BY quality_max ASC
             LIMIT 1
         """, (mineral_id, float(bh["wgcv"])))
 
