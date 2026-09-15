@@ -236,6 +236,42 @@ def main() -> int:
         check(f"{why} is imported by both backends", in_api and in_prev,
               f"api/main.py: {in_api}   data/preview_server.py: {in_prev}")
 
+    # ---- 4b. one grade band per value, the same one on both backends -----
+    #
+    # Adjacent notified bands share an edge. A lookup that does not say which
+    # band owns the edge answers by accident -- BETWEEN matched both, a sorted
+    # list answered "lower", an unsorted one "upper" -- and real PostGIS
+    # flagged an honestly declared mine for royalty short-levy because of it.
+    # The rule is api/grades.py: the band the value does not exceed.
+    import grades  # noqa: E402
+    edge = [{"code": "SG-4.2+", "quality_min": 4.2, "quality_max": 4.5},
+            {"code": "SG-4.0", "quality_min": 4.0, "quality_max": 4.2}]
+    rule_ok = (
+        grades.band_for(4.2, edge)["code"] == "SG-4.0"
+        and grades.band_for(4.2, list(reversed(edge)))["code"] == "SG-4.0"
+        and grades.band_for(4.3, edge)["code"] == "SG-4.2+"
+        and grades.band_for(3.9, edge) is None
+    )
+    check("grade band rule: an edge value is in the band it does not exceed",
+          rule_ok, "api/grades.band_for gave a different answer at or near an edge")
+
+    # The SQL has to say the same thing: every band lookup ordered so the
+    # lowest quality_max wins. Checked in the API and the schema's views.
+    unordered = []
+    for label, text in (("api/main.py", api_src), ("db/01_schema.sql", schema_sql)):
+        for m in re.finditer(r"BETWEEN\s+\w*\.?quality_min\s+AND\s+\w*\.?quality_max", text):
+            tail = text[m.end():m.end() + 400]
+            if not re.search(r"ORDER\s+BY\s+\w*\.?quality_max\s+ASC", tail):
+                line = text.count("\n", 0, m.start()) + 1
+                unordered.append(f"{label}:{line}")
+    band_lookups = len(re.findall(r"BETWEEN\s+\w*\.?quality_min", api_src + schema_sql))
+    check(f"SQL grade band lookups choose one band ({band_lookups} found)",
+          band_lookups > 0 and not unordered,
+          ("no band lookups found - the pattern no longer matches the SQL"
+           if band_lookups == 0 else
+           "BETWEEN on a grade band without ORDER BY quality_max ASC: "
+           + ", ".join(unordered)))
+
     # ---- 5. no second implementation of the volume ----------------------
     # The whole point of importing volumetry is that neither backend does the
     # arithmetic itself. A stray ST_Volume or a hand-rolled prism here would

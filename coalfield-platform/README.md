@@ -369,6 +369,18 @@ queried, and the API answers every endpoint against real data. Getting there
 found four real defects — stale view columns, an import failure, SRID-0
 geometry and a literal `%` in SQL — none reachable by a static check.
 
+A fifth came from the stricter checks added in phase 0: real PostGIS reported
+grade slippage on **9 mines, not the planted 8**. Adjacent grade bands share
+an edge (Barytes SG-4.0 is 4.00–4.20, SG-4.2+ is 4.20–4.50), and
+`revenue.v_grade_slippage` joined with `BETWEEN`, so two assays of exactly 4.2
+at MGP/OC/0047 matched both bands and flagged a correctly declared mine for
+roughly ₹126/t of royalty it did not owe. The preview server got it right only
+because of how it sorted the bands, and its own prospectivity lookups used the
+opposite edge. There is now one rule, in `api/grades.py`: **a value belongs to
+the band it does not exceed**, the reading of "exceeding X but not exceeding
+Y" in the coal notifications. Both backends use it, and `check_api_parity.py`
+fails on any SQL band lookup that does not.
+
 **Still NOT verified anywhere:**
 - The Docker images and `docker-compose.yml` as a whole. The API image was
   broken until phase 0: it copied 2 of the 8 API modules and could not start.
