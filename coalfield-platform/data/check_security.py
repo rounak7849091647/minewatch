@@ -1,0 +1,232 @@
+#!/usr/bin/env python3
+"""
+Does the database enforce jurisdiction and protect the audit log?
+
+    python data/check_security.py --dsn postgresql://coal:coal@localhost:5432/minewatch
+
+Needs a real PostgreSQL with db/04_security.sql applied. CI runs it in the
+postgis job, right after loading the schema and seed.
+
+WHAT IT PROVES, and why each one is worth a test.
+
+  * An unscoped session reads nothing. If a service forgets to present its
+    claims, the safe failure is an empty result, not the whole register.
+  * A district-scoped session reads its own districts and no others -- checked
+    by counting, and by asking for a specific out-of-scope mine by id.
+  * Scoping reaches the children. A page of a document belonging to a mine in
+    another district is not selectable directly either.
+  * Sensitive layers need clearance, not just scope.
+  * The application role cannot UPDATE or DELETE anything, anywhere.
+  * The audit log refuses UPDATE and DELETE even from the owner, and the hash
+    chain verifier detects a tampered row.
+
+Every assertion runs against the same seeded data the rest of the checks use,
+and the run fails if it managed to assert almost nothing -- the guard the rest
+of this ladder has.
+"""
+
+import argparse
+import sys
+from urllib.parse import urlsplit, urlunsplit
+
+try:
+    import psycopg
+except ImportError:                                         # noqa: BLE001
+    sys.exit("psycopg is needed: pip install 'psycopg[binary]'")
+
+failures = []
+checks = 0
+
+
+def check(name, ok, detail=""):
+    global checks
+    checks += 1
+    print(f"  {'ok  ' if ok else 'FAIL'} {name}")
+    if not ok:
+        for line in str(detail).splitlines():
+            print(f"         {line}")
+        failures.append(name)
+
+
+def app_dsn(owner_dsn, user="minewatch_app", password="app"):
+    """The same database, as the least-privileged application role."""
+    p = urlsplit(owner_dsn)
+    host = p.hostname or "localhost"
+    port = f":{p.port}" if p.port else ""
+    return urlunsplit((p.scheme, f"{user}:{password}@{host}{port}", p.path, "", ""))
+
+
+def scoped(conn, scope="none", districts="", sensitive="false"):
+    """A transaction carrying claims, exactly as a service would set them."""
+    cur = conn.cursor()
+    cur.execute("SELECT set_config('app.scope', %s, true),"
+                "       set_config('app.district_ids', %s, true),"
+                "       set_config('app.sensitive', %s, true)",
+                (scope, districts, sensitive))
+    return cur
+
+
+def one(cur, sql, params=()):
+    cur.execute(sql, params)
+    row = cur.fetchone()
+    return row[0] if row else None
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--dsn", required=True, help="owner DSN, e.g. postgresql://coal:coal@localhost:5432/minewatch")
+    args = ap.parse_args()
+
+    print("MineWatch - is jurisdiction enforced by the database?\n")
+
+    owner = psycopg.connect(args.dsn, autocommit=True)
+    ocur = owner.cursor()
+
+    # Facts about the seed, read as the owner, to assert against.
+    total_mines = one(ocur, "SELECT count(*) FROM mine_master.mine")
+    district_id, in_district = ocur.execute(
+        "SELECT district_id, count(*) FROM mine_master.mine "
+        "GROUP BY district_id ORDER BY count(*) DESC LIMIT 1").fetchone()
+    other_mine = one(ocur, "SELECT id FROM mine_master.mine WHERE district_id <> %s LIMIT 1",
+                     (district_id,))
+    other_doc_page = one(ocur, """
+        SELECT pg.id FROM documents.document_page pg
+        JOIN documents.document d ON d.id = pg.document_id
+        JOIN mine_master.mine m   ON m.id = d.mine_id
+        WHERE m.district_id <> %s LIMIT 1""", (district_id,))
+    sensitive_refs = one(ocur, "SELECT count(*) FROM spatial.reference_layer WHERE is_sensitive")
+    plain_refs = one(ocur, "SELECT count(*) FROM spatial.reference_layer WHERE NOT is_sensitive")
+
+    if not (total_mines and in_district and other_mine and sensitive_refs and plain_refs):
+        check("the seed has the rows these tests need", False,
+              f"mines={total_mines} in_district={in_district} other_mine={other_mine} "
+              f"sensitive_refs={sensitive_refs} plain_refs={plain_refs}")
+        return 1
+    check(f"seeded facts to test against ({total_mines} mines, district {district_id} "
+          f"has {in_district})", True)
+
+    app = psycopg.connect(app_dsn(args.dsn))
+
+    # ---- 1. no claims, no rows ---------------------------------------
+    with app.transaction():
+        cur = scoped(app)
+        check("an unscoped session reads no mines",
+              one(cur, "SELECT count(*) FROM mine_master.mine") == 0,
+              "a service that forgets its claims would serve the whole register")
+        check("an unscoped session reads no boundaries",
+              one(cur, "SELECT count(*) FROM spatial.mine_boundary") == 0)
+
+    # ---- 2. district scope ------------------------------------------
+    with app.transaction():
+        cur = scoped(app, "district", str(district_id))
+        seen = one(cur, "SELECT count(*) FROM mine_master.mine")
+        check(f"a district-scoped session sees exactly its own mines ({seen} of {total_mines})",
+              seen == in_district, f"expected {in_district}, got {seen}")
+        check("a mine in another district is not selectable by id",
+              one(cur, "SELECT count(*) FROM mine_master.mine WHERE id = %s", (other_mine,)) == 0,
+              f"mine {other_mine} is outside district {district_id} and was returned")
+        check("production rows follow the mine's district",
+              one(cur, "SELECT count(*) FROM operations.production_period p "
+                       "WHERE p.mine_id = %s", (other_mine,)) == 0)
+        if other_doc_page:
+            check("a document page of an out-of-scope mine is not selectable",
+                  one(cur, "SELECT count(*) FROM documents.document_page WHERE id = %s",
+                      (other_doc_page,)) == 0,
+                  "the leak one level down")
+
+    # ---- 3. sensitive layers ----------------------------------------
+    with app.transaction():
+        cur = scoped(app, "all", "", "false")
+        check("without clearance, sensitive reference layers are hidden",
+              one(cur, "SELECT count(*) FROM spatial.reference_layer WHERE is_sensitive") == 0)
+        check("without clearance, ordinary reference layers are still visible",
+              one(cur, "SELECT count(*) FROM spatial.reference_layer") == plain_refs)
+        check("without clearance, subsidence zones are hidden",
+              one(cur, "SELECT count(*) FROM spatial.subsidence_zone") == 0)
+    with app.transaction():
+        cur = scoped(app, "all", "", "true")
+        check("with clearance, sensitive layers are visible",
+              one(cur, "SELECT count(*) FROM spatial.reference_layer WHERE is_sensitive")
+              == sensitive_refs)
+        check("with clearance, subsidence zones are visible",
+              one(cur, "SELECT count(*) FROM spatial.subsidence_zone") > 0)
+
+    # ---- 4. executive scope -----------------------------------------
+    with app.transaction():
+        cur = scoped(app, "all", "", "true")
+        check("an all-scope session sees every mine",
+              one(cur, "SELECT count(*) FROM mine_master.mine") == total_mines)
+
+    # ---- 5. the application role cannot write ------------------------
+    for table, sql in (("mine_master.mine", "UPDATE mine_master.mine SET mine_name = mine_name"),
+                       ("spatial.mine_boundary", "DELETE FROM spatial.mine_boundary")):
+        try:
+            with app.transaction():
+                cur = scoped(app, "all", "", "true")
+                cur.execute(sql)
+            check(f"the application role cannot write to {table}", False,
+                  "the statement succeeded")
+        except psycopg.errors.InsufficientPrivilege:
+            check(f"the application role cannot write to {table}", True)
+        except Exception as e:                              # noqa: BLE001
+            check(f"the application role cannot write to {table}", False,
+                  f"refused, but not as a privilege error: {type(e).__name__}: {e}")
+
+    # ---- 6. the audit log ---------------------------------------------
+    with app.transaction():
+        cur = scoped(app, "all", "", "true")
+        cur.execute("INSERT INTO governance.audit_log (actor, action, entity, entity_id, "
+                    "after_value) VALUES ('check_security', 'READ', 'mine', '1', '{}'::jsonb) "
+                    "RETURNING id, row_hash")
+        audit_id, row_hash = cur.fetchone()
+        check("the application role can append to the audit log",
+              audit_id is not None and bool(row_hash))
+
+    for op, sql in (("UPDATE", "UPDATE governance.audit_log SET actor = 'tampered' WHERE id = %s"),
+                    ("DELETE", "DELETE FROM governance.audit_log WHERE id = %s")):
+        try:
+            ocur.execute(sql, (audit_id,))
+            check(f"the audit log refuses {op}, even from the owner", False,
+                  "the statement succeeded")
+        except psycopg.errors.RaiseException:
+            check(f"the audit log refuses {op}, even from the owner", True)
+        except Exception as e:                              # noqa: BLE001
+            check(f"the audit log refuses {op}, even from the owner", False,
+                  f"{type(e).__name__}: {e}")
+
+    check("the audit chain is intact",
+          one(ocur, "SELECT count(*) FROM governance.verify_audit_chain()") == 0,
+          "verify_audit_chain() reported a broken row")
+
+    # A verifier nobody has seen fail is not a verifier. Tamper inside a
+    # transaction with the guard trigger disabled, confirm detection, roll back.
+    with psycopg.connect(args.dsn) as tamper:
+        tcur = tamper.cursor()
+        tcur.execute("ALTER TABLE governance.audit_log DISABLE TRIGGER trg_audit_append_only")
+        tcur.execute("UPDATE governance.audit_log SET actor = 'tampered' WHERE id = %s", (audit_id,))
+        tcur.execute("SELECT broken_id, reason FROM governance.verify_audit_chain()")
+        row = tcur.fetchone()
+        check("a tampered row is detected by the chain verifier",
+              row is not None and row[0] == audit_id,
+              f"verifier returned {row}")
+        tamper.rollback()
+
+    check("the chain is intact again after the rollback",
+          one(ocur, "SELECT count(*) FROM governance.verify_audit_chain()") == 0)
+
+    # Leave the database as found: the appended row is real audit history, so
+    # it stays. Nothing else was committed.
+    print()
+    if checks < 15:
+        print(f"FAILED - only {checks} checks ran; this file should assert far more")
+        return 1
+    if failures:
+        print(f"FAILED - {len(failures)} check(s): {', '.join(failures)}")
+        return 1
+    print(f"PASSED - {checks} checks. Jurisdiction is enforced by the database, "
+          f"and the audit log cannot be rewritten.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

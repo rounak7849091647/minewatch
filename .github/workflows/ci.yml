@@ -139,6 +139,18 @@ jobs:
       - name: Load change detections
         run: psql -h localhost -U coal -d minewatch -v ON_ERROR_STOP=1 -q -f db/03_change_detection.sql
 
+      - name: Load security policies
+        # Phase 1: row-level scope and an append-only audit log. Applied after
+        # the seed, because the policies bind to tables the seed fills.
+        run: psql -h localhost -U coal -d minewatch -v ON_ERROR_STOP=1 -q -f db/04_security.sql
+
+      - name: Jurisdiction is enforced by the database
+        # Proves an unscoped session reads nothing, a district-scoped one reads
+        # only its own districts and their children, sensitive layers need
+        # clearance, the app role cannot write, and the audit log refuses
+        # UPDATE and DELETE even from the owner.
+        run: python data/check_security.py --dsn "$DATABASE_URL"
+
       - name: The views actually resolve
         # Every view in the schema, selected from. A view can be created
         # against columns that do not exist and only fail when queried.
