@@ -39,6 +39,13 @@ def pem(public_key_b64):
     return f"-----BEGIN PUBLIC KEY-----\n{body}\n-----END PUBLIC KEY-----"
 
 
+def admin_get(args, path):
+    """A list from Kong's admin API. Paged responses are small enough here."""
+    with urllib.request.urlopen(args.kong_admin.rstrip("/") + path,
+                                timeout=args.timeout) as r:
+        return json.loads(r.read()).get("data", [])
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--keycloak", default="http://localhost:8081")
@@ -82,12 +89,30 @@ def main():
 
     services = len(loaded.get("services", []) or [])
     consumers = len(loaded.get("consumers", []) or [])
-    routes = [r for svc in (loaded.get("services") or [])
-              for r in (svc.get("routes") or [])]
-    guarded = [r.get("name") for r in routes
-               if any(p.get("name") == "jwt" for p in (r.get("plugins") or []))]
+
+    # WHICH ROUTE IS GUARDED, asked of the gateway rather than read out of the
+    # echo it returns from /config. That echo does not nest routes inside
+    # services the way the file does -- the entries come back as bare
+    # identifiers -- and reading it as if it did cost a CI run. /routes and
+    # /plugins are the gateway's own answer about its own state, which is what
+    # this needs to know anyway.
+    guarded, route_names = [], []
+    try:
+        routes = {r["id"]: r.get("name") for r in admin_get(args, "/routes")}
+        route_names = sorted(n for n in routes.values() if n)
+        for pl in admin_get(args, "/plugins"):
+            if pl.get("name") != "jwt":
+                continue
+            rid = (pl.get("route") or {}).get("id")
+            guarded.append(routes.get(rid, "the whole service") if rid
+                           else "the whole service")
+    except Exception as e:                                  # noqa: BLE001
+        print(f"FAILED - could not read the gateway's own routes/plugins: {e}")
+        return 1
+
     print(f"loaded  {services} service(s), {consumers} consumer(s), "
-          f"{len(routes)} route(s); jwt on: {', '.join(guarded) or 'none'}")
+          f"{len(route_names)} route(s): {', '.join(route_names)}")
+    print(f"        jwt on: {', '.join(guarded) or 'no route'}")
 
     # A push that loaded nothing is not a success. One consumer: the issuer,
     # holding the realm's public key. There is deliberately no anonymous one.
@@ -101,6 +126,10 @@ def main():
     if "api-v1" not in guarded:
         print("FAILED - the jwt plugin is not on the data route "
               f"(it is on: {guarded or 'no route'})")
+        return 1
+    if "api-health" in guarded:
+        print("FAILED - the jwt plugin is on the health route, which the "
+              "portal's nginx and the container healthcheck call with no token")
         return 1
     print("PASSED - the gateway is configured with the realm's current key.")
     return 0
