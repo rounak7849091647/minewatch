@@ -43,16 +43,31 @@ services:
   - name: minewatch-api
     url: http://api:8000
     routes:
+      # Health is a liveness probe, not data. The portal's nginx, the CI
+      # stack job and anything watching this deployment call it before there
+      # is a token to call it with, and it carries no rows: the API answers
+      # it with no claims, so the policies show it nothing. Kong matches the
+      # longer prefix first, so this route wins over /api/v1 below.
+      - name: api-health
+        paths:
+          - /api/v1/health
+        strip_path: false
+
       - name: api-v1
         paths:
           - /api/v1
         strip_path: false
+        # ON THE ROUTE, NOT THE SERVICE. A service-level plugin applies to
+        # every route the service has, which would put it back on health --
+        # and that is exactly what refused the portal's own probe the first
+        # time this was wired up.
+        plugins:
+          - name: jwt
+            config:
+              key_claim_name: iss
+              claims_to_verify:
+                - exp
     plugins:
-      - name: jwt
-        config:
-          key_claim_name: iss
-          claims_to_verify:
-            - exp
       # The API transaction log: one line per request, with the consumer the
       # gateway resolved, at the only point every request passes through.
       - name: file-log

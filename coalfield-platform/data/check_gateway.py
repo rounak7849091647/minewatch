@@ -222,14 +222,19 @@ def main():
           "jwt" in plugins, f"plugins loaded: {plugins}")
 
     # ---- a real token reaches the API through the gateway ---------------
-    status, _headers, body = call(args.gateway, "/api/v1/health", good, args.timeout)
+    # A DATA route, deliberately. /health is open at the gateway by design --
+    # it is a liveness probe -- so asserting any of this against it would be
+    # asserting against the one path with no plugin on it.
+    DATA = "/api/v1/mines?limit=1"
+    status, _headers, body = call(args.gateway, DATA, good, args.timeout)
     check("a valid token reaches the API through the gateway",
-          status == 200 and '"mines"' in body, f"HTTP {status}: {body[:200]}")
+          status == 200 and body.strip().startswith("["),
+          f"HTTP {status}: {body[:200]}")
 
     # ---- a forged token is refused --------------------------------------
     head, payload, sig = good.split(".")
     forged = f"{head}.{payload}.{'A' * len(sig)}"
-    status, _h, body = call(args.gateway, "/api/v1/health", forged, args.timeout)
+    status, _h, body = call(args.gateway, DATA, forged, args.timeout)
     check("a forged signature is refused at the gateway, 401",
           status == 401, f"HTTP {status}: {body[:200]}")
 
@@ -237,7 +242,7 @@ def main():
     tampered["mw_scope"] = "all"
     tampered["mw_districts"] = ""
     raw = base64.urlsafe_b64encode(json.dumps(tampered).encode()).decode().rstrip("=")
-    status, _h, body = call(args.gateway, f"/api/v1/health", f"{head}.{raw}.{sig}", args.timeout)
+    status, _h, body = call(args.gateway, DATA, f"{head}.{raw}.{sig}", args.timeout)
     check("a token with edited claims is refused, 401",
           status == 401,
           f"HTTP {status} — editing mw_scope to 'all' must break the signature")
@@ -246,11 +251,28 @@ def main():
     # This and the two above stand or fall together: an `anonymous` fallback
     # on the jwt plugin would turn all three into 200, because Kong applies it
     # when verification fails as well as when no credential is sent.
-    status, _headers, _body = call(args.gateway, "/api/v1/health", None, args.timeout)
-    check("an unauthenticated request is refused at the gateway, 401",
+    status, _headers, _body = call(args.gateway, DATA, None, args.timeout)
+    check("an unauthenticated request for data is refused at the gateway, 401",
           status == 401,
-          f"HTTP {status}. If this is 200, the jwt plugin has an `anonymous` "
-          "consumer configured -- which also serves forged tokens.")
+          f"HTTP {status}. If this is 200, either the jwt plugin has an "
+          "`anonymous` consumer -- which also serves forged tokens -- or it "
+          "is not on this route at all.")
+
+    # ---- health is open on purpose, and shows nothing -------------------
+    # The portal's nginx, the container healthcheck and the CI job all call
+    # this before there is a token. It is exempt at the gateway AND in the
+    # API, so the two halves of this assertion are what keep that exemption
+    # from being a way in: it answers, and it answers with no rows.
+    status, _h, body = call(args.gateway, "/api/v1/health", None, args.timeout)
+    served = status == 200
+    try:
+        rows = json.loads(body).get("mines") if served else None
+    except ValueError:
+        rows = None
+    check("health is open at the gateway, and carries no rows without a token",
+          served and rows == 0,
+          f"HTTP {status}, mines={rows}. 200 with a count means the API is "
+          "serving the register to an unauthenticated probe.")
 
     # ---- the whole chain, end to end -------------------------------------
     # This is the assertion the rest of phase 1 exists for. Same URL, same
@@ -301,7 +323,7 @@ def main():
               "one of them did not get JSON back")
 
     print()
-    if checks < 23:
+    if checks < 24:
         print(f"FAILED - only {checks} checks ran")
         return 1
     if failures:

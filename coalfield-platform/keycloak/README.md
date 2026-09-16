@@ -97,3 +97,17 @@ The API verifies a second time rather than trusting a header from upstream:
 the gateway will not be the only way in for long (batch jobs, the phase 2
 services, anything on the internal network), and a service that refuses
 nothing on its own is one misrouted request from serving the whole register.
+
+## One route is open, on purpose
+
+`/api/v1/health` has no jwt plugin. It is a liveness probe: nginx, the
+container healthcheck and CI all call it before there is a token to call it
+with, and the API answers it with no claims — so the policies show it no rows.
+Both halves matter, and `check_gateway.py` asserts both: it answers 200, and
+the count in it is 0.
+
+The plugin sits on the **route**, not the service. A service-level plugin
+applies to every route the service has, which puts it back on health — and
+that is what refused the portal's own probe the first time this was wired up.
+`configure_gateway.py` now fails if the jwt plugin is not on `api-v1`, because
+the inverted arrangement (guarded health, open data) also loads cleanly.

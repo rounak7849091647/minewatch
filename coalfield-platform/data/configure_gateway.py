@@ -82,12 +82,25 @@ def main():
 
     services = len(loaded.get("services", []) or [])
     consumers = len(loaded.get("consumers", []) or [])
-    print(f"loaded  {services} service(s), {consumers} consumer(s)")
+    routes = [r for svc in (loaded.get("services") or [])
+              for r in (svc.get("routes") or [])]
+    guarded = [r.get("name") for r in routes
+               if any(p.get("name") == "jwt" for p in (r.get("plugins") or []))]
+    print(f"loaded  {services} service(s), {consumers} consumer(s), "
+          f"{len(routes)} route(s); jwt on: {', '.join(guarded) or 'none'}")
 
     # A push that loaded nothing is not a success. One consumer: the issuer,
     # holding the realm's public key. There is deliberately no anonymous one.
     if services < 1 or consumers < 1:
         print("FAILED - the gateway came back with less than the file describes")
+        return 1
+    # The data route has to be the guarded one. If the jwt plugin ends up on
+    # the health route instead, the portal's own probe is refused and every
+    # data route is open -- the failure exactly inverted, and both halves look
+    # like a configuration that loaded fine.
+    if "api-v1" not in guarded:
+        print("FAILED - the jwt plugin is not on the data route "
+              f"(it is on: {guarded or 'no route'})")
         return 1
     print("PASSED - the gateway is configured with the realm's current key.")
     return 0
