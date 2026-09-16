@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+"""
+Teach the gateway the realm's signing key, and load the configuration.
+
+    python data/configure_gateway.py \
+        --keycloak http://localhost:8081 --kong-admin http://localhost:8003
+
+Keycloak generates the realm's RSA key when it imports the realm, so the key
+cannot be committed: it changes every time the realm is reimported or rotated.
+This reads the current public key, fills it into kong/kong.yml, and pushes the
+finished declarative configuration to Kong's admin API.
+
+Run it after Keycloak is up and whenever the realm key is rotated. In the
+Docker stack it is one step, next to ./geoserver/init-geoserver.sh, which does
+the same kind of job for GeoServer.
+
+Standard library only.
+"""
+
+import argparse
+import json
+import sys
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+TEMPLATE = ROOT / "kong" / "kong.yml"
+
+
+def get_json(url, timeout):
+    with urllib.request.urlopen(url, timeout=timeout) as r:
+        return json.loads(r.read())
+
+
+def pem(public_key_b64):
+    """Keycloak returns a bare base64 SubjectPublicKeyInfo; Kong wants PEM."""
+    body = "\n".join(public_key_b64[i:i + 64] for i in range(0, len(public_key_b64), 64))
+    return f"-----BEGIN PUBLIC KEY-----\n{body}\n-----END PUBLIC KEY-----"
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--keycloak", default="http://localhost:8081")
+    ap.add_argument("--realm", default="minewatch")
+    ap.add_argument("--kong-admin", default="http://localhost:8003")
+    ap.add_argument("--timeout", type=int, default=30)
+    args = ap.parse_args()
+
+    issuer = f"{args.keycloak.rstrip('/')}/realms/{args.realm}"
+    print(f"realm   {issuer}")
+
+    realm = get_json(issuer, args.timeout)
+    key = realm.get("public_key")
+    if not key:
+        print("FAILED - the realm did not return a public key")
+        return 1
+    print(f"key     RSA, {len(key)} base64 characters")
+
+    text = TEMPLATE.read_text(encoding="utf-8")
+    if "__ISSUER__" not in text or "__PUBLIC_KEY__" not in text:
+        print("FAILED - kong/kong.yml no longer has the placeholders this fills")
+        return 1
+
+    # The block scalar under `rsa_public_key: |` must be indented further than
+    # its key. Ten spaces puts it inside the mapping under the list item.
+    block = "\n".join("          " + line for line in pem(key).splitlines())
+    config = text.replace("__ISSUER__", issuer).replace("__PUBLIC_KEY__", block)
+
+    body = json.dumps({"config": config}).encode()
+    req = urllib.request.Request(
+        f"{args.kong_admin.rstrip('/')}/config?check_hash=1",
+        data=body, method="POST",
+        headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=args.timeout) as r:
+            loaded = json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        print(f"FAILED - Kong refused the configuration: HTTP {e.code}")
+        print(e.read().decode(errors="replace")[:800])
+        return 1
+
+    services = len(loaded.get("services", []) or [])
+    consumers = len(loaded.get("consumers", []) or [])
+    print(f"loaded  {services} service(s), {consumers} consumer(s)")
+
+    # A push that loaded nothing is not a success.
+    if services < 1 or consumers < 2:
+        print("FAILED - the gateway came back with less than the file describes")
+        return 1
+    print("PASSED - the gateway is configured with the realm's current key.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -232,6 +232,24 @@ jobs:
           docker compose ps; docker compose logs --tail 200 postgis api
           exit 1
 
+      - name: Keycloak imports the realm
+        run: |
+          for i in $(seq 1 60); do
+            if curl -sf http://localhost:8081/realms/minewatch > /dev/null; then
+              echo "realm up after $((i*3))s"; exit 0
+            fi
+            sleep 3
+          done
+          echo "::error::Keycloak never served the minewatch realm"
+          docker compose logs --tail 120 keycloak
+          exit 1
+
+      - name: Configure the gateway with the realm's key
+        run: python data/configure_gateway.py --keycloak http://localhost:8081 --kong-admin http://localhost:8003
+
+      - name: Login issues the right claims, and the gateway verifies them
+        run: python data/check_gateway.py --keycloak http://localhost:8081 --gateway http://localhost:8002
+
       - name: Portal serves, and proxies the API
         # Through nginx on :5173 -- the path a browser takes. A broken
         # /api/ proxy blanks every layer while the API itself looks fine.

@@ -1,0 +1,183 @@
+#!/usr/bin/env python3
+"""
+Does login issue the right claims, and does the gateway verify them?
+
+    python data/check_gateway.py --keycloak http://localhost:8081 --gateway http://localhost:8002
+
+Runs in CI's stack job, after Keycloak and Kong are up and
+data/configure_gateway.py has pushed the gateway configuration.
+
+WHAT IT PROVES
+
+  * Each demo officer can log in, and their token carries the jurisdiction
+    claims db/04_security.sql reads: mw_scope, mw_districts, mw_sensitive.
+    A Field Officer's token says district 3 and no clearance for sensitive
+    layers; an Executive's says every district, with clearance.
+  * The gateway has the jwt plugin loaded, a real token reaches the API
+    through it, and a forged one does not -- which is what proves verification
+    is running. Kong names the consumer on the request it forwards, not on the
+    response, so that is not something this check can observe from outside.
+  * A forged token is refused at the gateway, 401, and never reaches the API.
+  * An unauthenticated request is still served, as the anonymous consumer.
+    That is TRANSITIONAL and this check states it explicitly: the portal has
+    no login yet, so refusing these would take the demonstration offline.
+    When enforcement flips, this assertion is the one that has to change.
+
+Standard library only.
+"""
+
+import argparse
+import base64
+import json
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+
+failures = []
+checks = 0
+
+# username, password, expected mw_scope, expected mw_districts, sensitive, role
+OFFICERS = [
+    ("field.officer", "field", "district", "3", "false", "field_officer"),
+    ("area.officer", "area", "district", "3", "true", "area_officer"),
+    ("executive", "exec", "all", "", "true", "executive"),
+]
+
+
+def check(name, ok, detail=""):
+    global checks
+    checks += 1
+    print(f"  {'ok  ' if ok else 'FAIL'} {name}")
+    if not ok:
+        for line in str(detail).splitlines():
+            print(f"         {line}")
+        failures.append(name)
+
+
+def token_for(keycloak, realm, username, password, timeout):
+    url = f"{keycloak.rstrip('/')}/realms/{realm}/protocol/openid-connect/token"
+    body = urllib.parse.urlencode({
+        "client_id": "minewatch-portal",
+        "grant_type": "password",
+        "username": username,
+        "password": password,
+    }).encode()
+    with urllib.request.urlopen(urllib.request.Request(url, data=body), timeout=timeout) as r:
+        return json.loads(r.read())["access_token"]
+
+
+def claims(token):
+    payload = token.split(".")[1]
+    payload += "=" * (-len(payload) % 4)
+    return json.loads(base64.urlsafe_b64decode(payload))
+
+
+def call(gateway, path, token=None, timeout=30):
+    """Returns (status, headers, body-or-error-text)."""
+    req = urllib.request.Request(gateway.rstrip("/") + path)
+    if token:
+        req.add_header("Authorization", f"Bearer {token}")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.status, dict(r.headers), r.read().decode(errors="replace")
+    except urllib.error.HTTPError as e:
+        return e.code, dict(e.headers), e.read().decode(errors="replace")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--keycloak", default="http://localhost:8081")
+    ap.add_argument("--realm", default="minewatch")
+    ap.add_argument("--gateway", default="http://localhost:8002")
+    ap.add_argument("--kong-admin", default="http://localhost:8003")
+    ap.add_argument("--timeout", type=int, default=30)
+    args = ap.parse_args()
+
+    print("MineWatch - does login issue the right claims, and does the gateway verify them?\n")
+
+    tokens = {}
+    for user, password, scope, districts, sensitive, role in OFFICERS:
+        try:
+            tok = token_for(args.keycloak, args.realm, user, password, args.timeout)
+        except Exception as e:                              # noqa: BLE001
+            check(f"{user} can log in", False, f"{type(e).__name__}: {e}")
+            continue
+        tokens[user] = tok
+        c = claims(tok)
+        roles = (c.get("realm_access") or {}).get("roles") or []
+        check(f"{user} logs in and carries role {role}", role in roles,
+              f"roles in token: {roles}")
+        check(f"{user} carries jurisdiction claims "
+              f"(mw_scope={c.get('mw_scope')!r}, mw_districts={c.get('mw_districts')!r}, "
+              f"mw_sensitive={c.get('mw_sensitive')!r})",
+              c.get("mw_scope") == scope
+              and (c.get("mw_districts") or "") == districts
+              and c.get("mw_sensitive") == sensitive,
+              f"expected scope={scope!r} districts={districts!r} sensitive={sensitive!r}; "
+              "these are what a service copies into SET LOCAL for the database policies")
+
+    if not tokens:
+        print("\nFAILED - no officer could log in; nothing else could be checked")
+        return 1
+
+    good = tokens.get("executive") or next(iter(tokens.values()))
+
+    # ---- the gateway is actually configured to verify --------------------
+    # Kong names the consumer on the request it sends upstream, not on the
+    # response, so a client cannot see it. The evidence available here is the
+    # loaded configuration plus the behaviour below: a forged token refused is
+    # what proves verification is running, not a header we cannot observe.
+    try:
+        with urllib.request.urlopen(f"{args.kong_admin.rstrip('/')}/plugins",
+                                    timeout=args.timeout) as r:
+            plugins = [p["name"] for p in json.loads(r.read()).get("data", [])]
+    except Exception as e:                                  # noqa: BLE001
+        plugins = []
+        print(f"         (could not read the gateway's plugins: {e})")
+    check("the gateway has the jwt plugin loaded on the API route",
+          "jwt" in plugins, f"plugins loaded: {plugins}")
+
+    # ---- a real token reaches the API through the gateway ---------------
+    status, _headers, body = call(args.gateway, "/api/v1/health", good, args.timeout)
+    check("a valid token reaches the API through the gateway",
+          status == 200 and '"mines"' in body, f"HTTP {status}: {body[:200]}")
+
+    # ---- a forged token is refused --------------------------------------
+    head, payload, sig = good.split(".")
+    forged = f"{head}.{payload}.{'A' * len(sig)}"
+    status, _h, body = call(args.gateway, "/api/v1/health", forged, args.timeout)
+    check("a forged signature is refused at the gateway, 401",
+          status == 401, f"HTTP {status}: {body[:200]}")
+
+    tampered = claims(good)
+    tampered["mw_scope"] = "all"
+    tampered["mw_districts"] = ""
+    raw = base64.urlsafe_b64encode(json.dumps(tampered).encode()).decode().rstrip("=")
+    status, _h, body = call(args.gateway, f"/api/v1/health", f"{head}.{raw}.{sig}", args.timeout)
+    check("a token with edited claims is refused, 401",
+          status == 401,
+          f"HTTP {status} — editing mw_scope to 'all' must break the signature")
+
+    # ---- transitional: unauthenticated still served ---------------------
+    status, _headers, _body = call(args.gateway, "/api/v1/health", None, args.timeout)
+    check("TRANSITIONAL: an unauthenticated request is still served, as the anonymous consumer",
+          status == 200,
+          f"HTTP {status}. When enforcement flips (drop `anonymous` from "
+          "kong/kong.yml), this assertion becomes 'unauthenticated requests "
+          "are refused, 401' -- and this is the line that has to change.")
+
+    print()
+    if checks < 10:
+        print(f"FAILED - only {checks} checks ran")
+        return 1
+    if failures:
+        print(f"FAILED - {len(failures)} check(s): {', '.join(failures)}")
+        return 1
+    print(f"PASSED - {checks} checks. Login issues the jurisdiction claims the "
+          f"database policies read, and the gateway verifies them.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
