@@ -275,15 +275,27 @@ jobs:
             echo "::error::the API is not enforcing identity"; cat /tmp/health.json; exit 1; }
           app=$(docker compose exec -T postgis psql -U coal -d coalwatch -Atc "SELECT count(*) FROM pg_roles WHERE rolname = 'minewatch_app'")
           [ "${app:-0}" -eq 1 ] || { echo "::error::minewatch_app was never created"; exit 1; }
-          who=$(docker compose exec -T postgis psql -U coal -d coalwatch -Atc "SELECT DISTINCT usename FROM pg_stat_activity WHERE datname = 'coalwatch' AND backend_type = 'client backend' AND application_name <> 'psql'")
-          echo "application connections are held by: $who"
-          # `cmd && { exit 1; }` would abort the step under `bash -e` when the
-          # grep finds nothing -- which is the PASSING case. An if, so a clean
-          # result stays a clean result.
-          if echo "$who" | grep -qx coal; then
-            echo "::error::the API is connected as the table owner; every policy is bypassed"; exit 1
-          fi
-          echo "identity enforced, unprivileged role in use"
+          # WHICH ROLE, asked two ways, because the first version of this
+          # asked pg_stat_activity and got an empty answer: the API opens a
+          # connection per query and closes it, so sampling catches nothing
+          # and the check passed while inspecting nothing.
+          dsn=$(docker compose exec -T api printenv DATABASE_URL)
+          echo "the API connects with: $dsn"
+          case "$dsn" in
+            *minewatch_app*) ;;
+            *) echo "::error::the API is not configured for the unprivileged role: $dsn"; exit 1 ;;
+          esac
+          # And the proof that it is actually in force, which no amount of
+          # reading configuration gives you: the database holds every mine,
+          # and an unauthenticated /health -- same API, same query -- can see
+          # none of them. Connected as the owner, row-level security is
+          # bypassed and this reads the full count.
+          seeded=$(docker compose exec -T postgis psql -U coal -d coalwatch -Atc "SELECT count(*) FROM mine_master.mine")
+          visible=$(python -c 'import json,urllib.request; print(json.load(urllib.request.urlopen("http://localhost:8000/api/v1/health"))["mines"])')
+          echo "seeded: $seeded mines; visible to an unauthenticated caller: $visible"
+          [ "${seeded:-0}" -gt 0 ] || { echo "::error::nothing seeded, so this proves nothing"; exit 1; }
+          [ "${visible:-1}" -eq 0 ] || { echo "::error::an unauthenticated caller can see $visible of $seeded mines; the policies are not in force"; exit 1; }
+          echo "identity enforced, policies in force, unprivileged role in use"
 
       - name: Keycloak imports the realm
         run: |
