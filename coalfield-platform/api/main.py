@@ -26,6 +26,8 @@ from psycopg.rows import dict_row
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 
+import identity
+
 DSN = os.environ.get(
     "DATABASE_URL",
     "postgresql://coal:coal@localhost:5432/minewatch",
@@ -37,6 +39,10 @@ app = FastAPI(
     description="Prototype API for the mineral monitoring demo across Telangana, Odisha and Andhra Pradesh. Synthetic data.",
 )
 
+# Verifies the bearer token and puts its claims where db() will find them.
+# Installed before CORS so a rejected token still answers with CORS headers.
+identity.install(app)
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],          # prototype only — locked down before any real deployment
@@ -47,7 +53,29 @@ app.add_middleware(
 
 @contextmanager
 def db():
+    """
+    A connection that has already told PostgreSQL who is asking.
+
+    EVERY query in this file goes through here, which is the point. The
+    jurisdiction claims are set on the connection before the handler gets it,
+    so a handler that forgets its WHERE clause -- or a view, or a join two
+    levels down -- still cannot read another district. The filtering is not in
+    this file at all; it is in db/04_security.sql, and this is the three lines
+    that turn it on.
+
+    The DSN must be the minewatch_app role. Row-level security does not apply
+    to a table's owner, so connecting as the owner makes every policy inert
+    while leaving all of this looking correct. That is what
+    data/check_security.py's first assertions exist to catch.
+    """
+    c = identity.session_claims()
     with psycopg.connect(DSN, row_factory=dict_row) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT set_config('app.scope', %s, false),"
+                "       set_config('app.district_ids', %s, false),"
+                "       set_config('app.sensitive', %s, false)",
+                (c["scope"], c["districts"], c["sensitive"]))
         yield conn
 
 
@@ -100,8 +128,15 @@ def health():
     row = fetch_one("SELECT count(*) AS mines FROM mine_master.mine")
     return {
         "status": "ok",
+        # What THIS caller can see, not what exists: the count comes back
+        # through the same policies as everything else, so an unauthenticated
+        # probe reads 0. That is the honest number for the question asked.
         "mines": row["mines"],
         "backend": "postgis",
+        # Says out loud whether identity is being enforced. A deployment that
+        # has lost its OIDC_ISSUER serves every district to everyone, and this
+        # is the first thing anyone curls.
+        "auth": "keycloak" if identity.ENABLED else "disabled",
         "capabilities": {
             "wms_basemap": bool(os.environ.get("GEOSERVER_URL", "http://geoserver:8080")),
             "live_scan": True,

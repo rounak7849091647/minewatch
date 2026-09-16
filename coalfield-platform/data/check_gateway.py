@@ -252,8 +252,56 @@ def main():
           f"HTTP {status}. If this is 200, the jwt plugin has an `anonymous` "
           "consumer configured -- which also serves forged tokens.")
 
+    # ---- the whole chain, end to end -------------------------------------
+    # This is the assertion the rest of phase 1 exists for. Same URL, same
+    # gateway, same API, same database -- two officers, two different answers,
+    # and nothing in between doing any filtering. The claims travel from
+    # Keycloak through Kong into the API, which sets them on the connection,
+    # and db/04_security.sql's policies decide what comes back.
+    def rows(user, path):
+        status, _h, body = call(args.gateway, path, tokens.get(user), args.timeout)
+        if status != 200:
+            return None, f"HTTP {status}: {body[:160]}"
+        try:
+            return json.loads(body), ""
+        except ValueError:
+            return None, f"not JSON: {body[:160]}"
+
+    exec_mines, why = rows("executive", "/api/v1/mines?limit=1000")
+    field_mines, why2 = rows("field.officer", "/api/v1/mines?limit=1000")
+    if exec_mines is None or field_mines is None:
+        check("both officers can list mines through the gateway", False, why or why2)
+    else:
+        check(f"an Executive sees the whole register ({len(exec_mines)} mines)",
+              len(exec_mines) > 0, "the policies allowed nothing to an all-scope token")
+        check(f"a Field Officer sees fewer ({len(field_mines)} of {len(exec_mines)})",
+              0 < len(field_mines) < len(exec_mines),
+              "same URL, same gateway, same database. If these are equal, the "
+              "API is connecting as the table owner and every policy is inert; "
+              "if it is 0, the claims are not reaching the connection at all")
+        districts = {m.get("district") for m in field_mines}
+        check(f"and only from their own district ({', '.join(sorted(d for d in districts if d))})",
+              len(districts) == 1,
+              f"a district-scoped token returned {len(districts)} districts")
+
+    # Clearance, not jurisdiction: both officers hold district 3, and only one
+    # of them may see where the ground is subsiding under people's houses.
+    field_sub, _ = rows("field.officer", "/api/v1/spatial/subsidence.geojson")
+    area_sub, _ = rows("area.officer", "/api/v1/spatial/subsidence.geojson")
+    if field_sub is not None and area_sub is not None:
+        check(f"subsidence is withheld without clearance "
+              f"(field {len(field_sub.get('features', []))}, "
+              f"area {len(area_sub.get('features', []))})",
+              len(field_sub.get("features", [])) == 0
+              and len(area_sub.get("features", [])) > 0,
+              "both officers are scoped to the same district; the only "
+              "difference is mw_sensitive")
+    else:
+        check("both officers can request the subsidence layer", False,
+              "one of them did not get JSON back")
+
     print()
-    if checks < 18:
+    if checks < 23:
         print(f"FAILED - only {checks} checks ran")
         return 1
     if failures:

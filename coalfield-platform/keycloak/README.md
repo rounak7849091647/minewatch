@@ -55,3 +55,45 @@ served too, 200. The check caught it, and the fallback is gone.
 Nothing was lost by refusing. The demonstration reaches the API through nginx
 on `:5173`; the gateway on `:8002` carries no traffic yet. Its job in phase 1
 is to be provably real before phase 2 routes anything through it.
+
+## How the portal signs in
+
+`web/src/auth.js` does Authorization Code with PKCE by hand — about 120 lines,
+and no dependency whose job is standard OAuth. The access token lives in
+memory; the refresh token lives in `sessionStorage`, which dies with the tab,
+because an enforcement console on a shared district-office machine should not
+leave a session behind for whoever sits down next. `logout()` ends the
+Keycloak session too, not just the local token.
+
+The role drop-down is gone. It used to let an officer pick their own
+jurisdiction, and the API served every district to whoever asked. What the
+header shows now is a **label** for what the token already says — editing it
+in the browser changes what is drawn and nothing about what is served.
+
+## Two URLs for one Keycloak, and why
+
+| Setting | Value in `docker compose` | What it is |
+|---|---|---|
+| `OIDC_ISSUER` | `http://localhost:8081/realms/minewatch` | What the token **says**. Must equal the `iss` claim exactly, or every token is rejected. |
+| `OIDC_JWKS_URL` | `http://keycloak:8080/realms/minewatch/protocol/openid-connect/certs` | Where the API **fetches** the signing keys. `localhost:8081` does not exist inside a container. |
+
+Conflating these is the classic way this fails: a perfectly valid token, and a
+JWKS fetch to an address that is not there. They are different questions —
+what was signed, and where the key lives — so they are different settings.
+
+## The request path
+
+    browser -> nginx :5173 -> Kong :8000 -> FastAPI :8000 -> PostgreSQL
+                              verifies      verifies again    enforces
+                              the token     and sets the      the policies
+                                            claims on the
+                                            connection
+
+nginx used to proxy `/api/` straight to the API, which made the portal's own
+requests the one way in that nobody checked a token on — the gateway guarding
+a door beside an open window. It goes through Kong now.
+
+The API verifies a second time rather than trusting a header from upstream:
+the gateway will not be the only way in for long (batch jobs, the phase 2
+services, anything on the internal network), and a service that refuses
+nothing on its own is one misrouted request from serving the whole register.

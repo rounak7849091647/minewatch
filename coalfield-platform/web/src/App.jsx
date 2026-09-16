@@ -1,4 +1,6 @@
-import { useEffect, useState, useCallback, useRef } from 'react'
+import { useEffect, useState, useCallback, useRef, useMemo } from 'react'
+
+import { claims, logout } from './auth'
 import MapView, { IMAGERY, AVAILABLE_IMAGERY } from './MapView'
 import Legend from './Legend'
 import StreetView from './StreetView'
@@ -13,11 +15,36 @@ import { showCauseNotice } from './reports'
 // Role-based views. Field and area officers are scoped to their jurisdiction;
 // the executive sees the whole coalfield. Subsidence and eco-sensitive layers
 // are restricted, because they carry information about people's houses.
-const ROLES = [
-  { key: 'field_officer', label: 'Field Officer', districtId: 3, sensitive: false },
-  { key: 'area_officer',  label: 'Area Officer',  districtId: 3, sensitive: true },
-  { key: 'executive',     label: 'Executive',     districtId: null, sensitive: true },
-]
+//
+// THIS USED TO BE A DROP-DOWN. An officer picked their own role, and the API
+// served every district to whoever asked; the limits were a filter on the
+// screen. Now the role arrives in a signed token, the gateway verifies it,
+// and the database enforces it -- so what is below is a LABEL for what the
+// server has already decided, not a control. Editing any of it changes what
+// this browser draws and nothing about what it is served.
+const ROLE_LABELS = {
+  field_officer: 'Field Officer',
+  area_officer: 'Area Officer',
+  executive: 'Executive',
+  dept_admin: 'Department Admin',
+  auditor: 'Auditor',
+}
+
+function roleFromClaims(c) {
+  if (!c) return { key: 'none', label: 'Not signed in', districtId: null, sensitive: false }
+  const key = Object.keys(ROLE_LABELS).find(
+    (r) => (c.realm_access?.roles || []).includes(r)) || 'field_officer'
+  const first = String(c.mw_districts || '').split(',').map(d => d.trim()).filter(Boolean)[0]
+  return {
+    key,
+    label: ROLE_LABELS[key] || key,
+    user: c.preferred_username || '',
+    // 'all' scope means no district lock. Anything else is locked to the
+    // districts the token names.
+    districtId: c.mw_scope === 'all' ? null : (first ? Number(first) : null),
+    sensitive: String(c.mw_sensitive) === 'true',
+  }
+}
 
 const LAYER_DEFS = [
   { key: 'mines',         label: 'Mine lease boundaries', swatch: '#0f766e' },
@@ -81,7 +108,9 @@ function Fold({ title, count, open, onToggle, children }) {
 }
 
 export default function App() {
-  const [role, setRole] = useState(ROLES[2])
+  // Recomputed rather than stored: the token is the only source, and a
+  // useState here would let a stale role outlive a refresh or a sign-out.
+  const role = useMemo(() => roleFromClaims(claims()), [])
   const [districts, setDistricts] = useState([])
   const [states, setStates] = useState([])
   const [minerals, setMinerals] = useState([])
@@ -593,13 +622,12 @@ export default function App() {
               is switched rarely, so it moves into the drawer and the name
               stays on screen. */}
           {!isPhone && (
-            <select
-              className="role"
-              value={role.key}
-              onChange={(e) => setRole(ROLES.find((r) => r.key === e.target.value))}
-            >
-              {ROLES.map((r) => <option key={r.key} value={r.key}>{r.label}</option>)}
-            </select>
+            <div className="who">
+              <span className="role" title={`Signed in as ${role.user || 'unknown'}`}>
+                {role.label}
+              </span>
+              <button className="signout" onClick={logout}>Sign out</button>
+            </div>
           )}
         </div>
       </header>
@@ -609,17 +637,18 @@ export default function App() {
         <aside className={`sidebar ${navOpen ? 'open' : ''}`}>
           {isPhone && (
             <section>
-              <h3>Viewing as</h3>
-              <select
-                value={role.key}
-                onChange={(e) => setRole(ROLES.find((r) => r.key === e.target.value))}
-              >
-                {ROLES.map((r) => <option key={r.key} value={r.key}>{r.label}</option>)}
-              </select>
+              <h3>Signed in as</h3>
+              <p className="who-line"><strong>{role.user || 'unknown'}</strong> — {role.label}</p>
               <p className="hint">
-                Role decides jurisdiction and whether subsidence and
-                eco-sensitive layers are visible at all.
+                {role.districtId
+                  ? `Jurisdiction: district ${role.districtId}. `
+                  : 'Jurisdiction: all districts. '}
+                {role.sensitive
+                  ? 'Cleared for subsidence and eco-sensitive layers.'
+                  : 'Subsidence and eco-sensitive layers are withheld.'}
+                {' '}This comes from your sign-in and is enforced by the server.
               </p>
+              <button className="signout" onClick={logout}>Sign out</button>
             </section>
           )}
 

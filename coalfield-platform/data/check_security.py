@@ -105,6 +105,15 @@ def main():
     check(f"seeded facts to test against ({total_mines} mines, district {district_id} "
           f"has {in_district})", True)
 
+    total_views = one(ocur, """
+        SELECT count(*) FROM information_schema.views
+        WHERE table_schema IN ('mine_master','spatial','operations','revenue',
+                               'documents','governance','exploration')
+    """)
+    check(f"there are views to check ({total_views})", total_views >= 14,
+          "the analysis surface is views over locked tables; if this is 0 the "
+          "checks below prove nothing")
+
     app = psycopg.connect(app_dsn(args.dsn))
 
     # ---- 1. no claims, no rows ---------------------------------------
@@ -133,6 +142,52 @@ def main():
                   one(cur, "SELECT count(*) FROM documents.document_page WHERE id = %s",
                       (other_doc_page,)) == 0,
                   "the leak one level down")
+
+    # ---- 2b. the views, which is where this nearly leaked -------------
+    # A view reads with its OWNER's policies unless security_invoker is set.
+    # Every analysis endpoint is a view over tables that are correctly locked,
+    # so without this the whole surface served every district while the tables
+    # underneath tested green.
+    with app.transaction():
+        cur = scoped(app, "all", "", "true")
+        unset = cur.execute(
+            """
+            SELECT c.relnamespace::regnamespace || '.' || c.relname
+            FROM pg_class c
+            WHERE c.relkind = 'v'
+              AND c.relnamespace::regnamespace::text IN
+                  ('mine_master','spatial','operations','revenue',
+                   'documents','governance','exploration')
+              AND NOT COALESCE((SELECT option_value = 'true'
+                                FROM pg_options_to_table(c.reloptions)
+                                WHERE option_name = 'security_invoker'), false)
+            """).fetchall()
+        check(f"every view reads as its caller, not as its owner "
+              f"({total_views} views)",
+              not unset,
+              "still reading as owner: " + ", ".join(r[0] for r in unset))
+
+    with app.transaction():
+        cur = scoped(app, "all", "", "true")
+        all_conflicts = one(cur, "SELECT count(*) FROM spatial.v_protected_conflict")
+        all_slippage = one(cur, "SELECT count(*) FROM revenue.v_grade_slippage")
+    with app.transaction():
+        cur = scoped(app, "district", str(district_id))
+        seen_conflicts = one(cur, "SELECT count(*) FROM spatial.v_protected_conflict")
+        seen_slippage = one(cur, "SELECT count(*) FROM revenue.v_grade_slippage")
+        check(f"an analysis view is scoped too, not just its tables "
+              f"(v_protected_conflict: {seen_conflicts} of {all_conflicts})",
+              seen_conflicts < all_conflicts,
+              "a district-scoped officer saw every district's protected-area "
+              "conflicts -- the view is reading as its owner")
+        check(f"a revenue view is scoped too "
+              f"(v_grade_slippage: {seen_slippage} of {all_slippage})",
+              seen_slippage < all_slippage,
+              "grade slippage is chargeable; this is another district's money")
+    with app.transaction():
+        cur = scoped(app)
+        check("an unscoped session reads nothing from an analysis view",
+              one(cur, "SELECT count(*) FROM spatial.v_protected_conflict") == 0)
 
     # ---- 3. sensitive layers ----------------------------------------
     with app.transaction():
@@ -217,7 +272,7 @@ def main():
     # Leave the database as found: the appended row is real audit history, so
     # it stays. Nothing else was committed.
     print()
-    if checks < 15:
+    if checks < 21:
         print(f"FAILED - only {checks} checks ran; this file should assert far more")
         return 1
     if failures:

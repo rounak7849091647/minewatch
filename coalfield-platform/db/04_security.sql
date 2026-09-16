@@ -201,6 +201,36 @@ END
 $$;
 
 -- ---------------------------------------------------------------------
+-- THE VIEWS HAVE TO ASK AS THE CALLER, NOT AS THEIR OWNER.
+--
+-- This is the hole that would have made everything above decorative. A view
+-- reads its underlying tables with the privileges -- and the row-level
+-- policies -- of the view's OWNER, not of the session querying it. Every view
+-- here is owned by the same superuser that owns the tables, so a Field
+-- Officer selecting spatial.v_forest_violation would have been served every
+-- district's violations while spatial.forest_violation itself sat correctly
+-- locked. Fourteen views, and each one backs an endpoint: the whole analysis
+-- surface leaking, underneath policies that test green.
+--
+-- security_invoker (PostgreSQL 15+) makes a view read as its caller, so the
+-- policies apply to it. Set on every view in the application schemas, by
+-- loop, so one added later is covered without anyone remembering this file.
+-- ---------------------------------------------------------------------
+DO $v$
+DECLARE v RECORD;
+BEGIN
+    FOR v IN
+        SELECT schemaname, viewname FROM pg_views
+        WHERE schemaname IN ('mine_master','spatial','operations','revenue',
+                             'documents','governance','exploration')
+    LOOP
+        EXECUTE format('ALTER VIEW %I.%I SET (security_invoker = true)',
+                       v.schemaname, v.viewname);
+    END LOOP;
+END
+$v$;
+
+-- ---------------------------------------------------------------------
 -- Audit log: append-only for real.
 -- ---------------------------------------------------------------------
 REVOKE UPDATE, DELETE, TRUNCATE ON governance.audit_log FROM PUBLIC;

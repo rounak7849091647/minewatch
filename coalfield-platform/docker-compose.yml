@@ -111,7 +111,15 @@ services:
       postgis:
         condition: service_healthy
     environment:
-      DATABASE_URL: postgresql://coal:coal@postgis:5432/coalwatch
+      # minewatch_app, NOT the owner. Row-level security does not apply to a
+      # table's owner, so this one word is what makes db/04_security.sql real
+      # rather than documentation. Created by db/04_security.sql itself, which
+      # the Postgres entrypoint runs on first boot.
+      DATABASE_URL: postgresql://minewatch_app:app@postgis:5432/coalwatch
+      # What the token says (the browser logged in here) ...
+      OIDC_ISSUER: http://localhost:8081/realms/minewatch
+      # ... and where this container can actually fetch the signing keys.
+      OIDC_JWKS_URL: http://keycloak:8080/realms/minewatch/protocol/openid-connect/certs
     volumes:
       # Drone rasters are gitignored and far too large to bake in. Mounted
       # read-only; the image carries only their manifest.
@@ -131,6 +139,8 @@ services:
     container_name: coalwatch-web
     depends_on:
       api:
+        condition: service_healthy
+      kong:
         condition: service_healthy
     ports:
       - "5173:80"
