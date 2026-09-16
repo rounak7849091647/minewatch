@@ -15,19 +15,20 @@
 # why this file is a template: a committed public key would be stale the
 # moment the realm is reimported or the key is rotated.
 #
-# TRANSITIONAL, AND DELIBERATE: the jwt plugin falls back to an anonymous
-# consumer instead of refusing unauthenticated requests. Until the portal
-# logs in, refusing them would take the whole demonstration offline. What the
-# gateway proves today is that a real Keycloak token verifies, a forged one
-# is refused, and the consumer is named on the request. Flipping enforcement
-# is deleting the `anonymous` line, and the check that guards this states
-# both halves so the day it flips, the test changes with it.
+# THERE IS NO ANONYMOUS FALLBACK, AND THAT IS THE POINT. An earlier version
+# gave the jwt plugin an `anonymous` consumer so unauthenticated requests
+# would still be served while the portal has no login. Kong falls back to
+# that consumer whenever authentication FAILS -- not only when credentials
+# are absent -- so a forged token was served too, and CI caught it: 200 where
+# the check demanded 401. An `anonymous` fallback on an auth plugin does not
+# mean "allow requests without a token"; it means "never refuse anyone".
+#
+# Nothing is lost by refusing. The demonstration reaches the API through
+# nginx on :5173, not through the gateway on :8002, so the gateway's job
+# today is to be provably real before phase 2 routes anything through it.
 _format_version: "3.0"
 
 consumers:
-  - username: anonymous
-    id: 1b1d4a0e-0000-4000-a000-000000000001
-
   # The issuer. Its `key` must equal the token's `iss` claim, which is how
   # the jwt plugin finds the right public key for an incoming token.
   - username: keycloak
@@ -52,7 +53,6 @@ services:
           key_claim_name: iss
           claims_to_verify:
             - exp
-          anonymous: 1b1d4a0e-0000-4000-a000-000000000001
       # The API transaction log: one line per request, with the consumer the
       # gateway resolved, at the only point every request passes through.
       - name: file-log

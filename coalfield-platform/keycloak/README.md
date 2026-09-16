@@ -43,3 +43,15 @@ import with `Unrecognized field "_comment"`, and the whole stack job stopped
 there. That is why the explanation lives here instead, and why
 `data/check_gateway.py --static-only` validates the file's shape in the fast
 CI job rather than leaving it to a four-minute Docker run.
+
+## The gateway refuses, and that had to be proved
+
+Kong's jwt plugin accepts an `anonymous` consumer, and the first version here
+set one so unauthenticated requests would still be served while the portal has
+no login. Kong falls back to that consumer whenever authentication **fails** —
+not only when no credential is sent — so a token with a forged signature was
+served too, 200. The check caught it, and the fallback is gone.
+
+Nothing was lost by refusing. The demonstration reaches the API through nginx
+on `:5173`; the gateway on `:8002` carries no traffic yet. Its job in phase 1
+is to be provably real before phase 2 routes anything through it.

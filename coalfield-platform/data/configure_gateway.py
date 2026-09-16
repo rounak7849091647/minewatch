@@ -84,8 +84,9 @@ def main():
     consumers = len(loaded.get("consumers", []) or [])
     print(f"loaded  {services} service(s), {consumers} consumer(s)")
 
-    # A push that loaded nothing is not a success.
-    if services < 1 or consumers < 2:
+    # A push that loaded nothing is not a success. One consumer: the issuer,
+    # holding the realm's public key. There is deliberately no anonymous one.
+    if services < 1 or consumers < 1:
         print("FAILED - the gateway came back with less than the file describes")
         return 1
     print("PASSED - the gateway is configured with the realm's current key.")

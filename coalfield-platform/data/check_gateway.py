@@ -23,11 +23,13 @@ WHAT IT PROVES
     through it, and a forged one does not -- which is what proves verification
     is running. Kong names the consumer on the request it forwards, not on the
     response, so that is not something this check can observe from outside.
-  * A forged token is refused at the gateway, 401, and never reaches the API.
-  * An unauthenticated request is still served, as the anonymous consumer.
-    That is TRANSITIONAL and this check states it explicitly: the portal has
-    no login yet, so refusing these would take the demonstration offline.
-    When enforcement flips, this assertion is the one that has to change.
+  * A forged token is refused, 401, and so is one whose claims were edited --
+    editing mw_scope to 'all' breaks the signature, which is the attack the
+    database policies are defended against.
+  * An unauthenticated request is refused, 401. An earlier version allowed
+    these through an `anonymous` consumer; Kong applies that fallback on
+    authentication FAILURE too, so the forged token above was served 200 and
+    the two assertions below were quietly unenforceable at the same time.
 
 Standard library only.
 """
@@ -240,13 +242,15 @@ def main():
           status == 401,
           f"HTTP {status} — editing mw_scope to 'all' must break the signature")
 
-    # ---- transitional: unauthenticated still served ---------------------
+    # ---- no token, no entry ---------------------------------------------
+    # This and the two above stand or fall together: an `anonymous` fallback
+    # on the jwt plugin would turn all three into 200, because Kong applies it
+    # when verification fails as well as when no credential is sent.
     status, _headers, _body = call(args.gateway, "/api/v1/health", None, args.timeout)
-    check("TRANSITIONAL: an unauthenticated request is still served, as the anonymous consumer",
-          status == 200,
-          f"HTTP {status}. When enforcement flips (drop `anonymous` from "
-          "kong/kong.yml), this assertion becomes 'unauthenticated requests "
-          "are refused, 401' -- and this is the line that has to change.")
+    check("an unauthenticated request is refused at the gateway, 401",
+          status == 401,
+          f"HTTP {status}. If this is 200, the jwt plugin has an `anonymous` "
+          "consumer configured -- which also serves forged tokens.")
 
     print()
     if checks < 18:
