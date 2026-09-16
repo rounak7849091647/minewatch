@@ -59,6 +59,18 @@ jobs:
         # handler bodies and parses the SQL they actually build.
         run: python data/check_api_runtime.py
 
+      - name: The API image contains what the API needs
+        # Replays api/Dockerfile's COPY lines into a temp directory and imports
+        # the API from inside it. The image used to ship 2 of 8 modules and
+        # could not start; everything above ran from a checkout and missed it.
+        run: python data/check_dockerfile.py
+
+      - name: Routes and parameters match the frozen contract
+        # contract/openapi.json is the specification the platform's Spring
+        # Boot services are built to. A route or parameter that changes here
+        # without the contract being re-exported and reviewed is drift.
+        run: python data/contract.py check
+
   # -------------------------------------------------------------- frontend
   frontend:
     name: Frontend build
@@ -156,6 +168,13 @@ jobs:
       - name: Every endpoint answers, against real data
         run: python data/check_api_live.py --base http://127.0.0.1:8000
 
+      - name: Real responses have the frozen shapes
+        # The shapes were observed from the preview server. This is where the
+        # PostGIS backend first has to agree with them -- the same parity the
+        # Spring Boot services will be held to before the gateway hands them
+        # a route.
+        run: python data/contract.py check --base http://127.0.0.1:8000
+
       - name: API log
         if: always()
         # Long enough to hold every traceback, not just the last one. At 50
@@ -163,3 +182,82 @@ jobs:
         # are invisible, which turns "five endpoints failed" into one
         # diagnosable bug and four guesses.
         run: tail -400 /tmp/api.log || true
+
+  # ------------------------------------------------------- the whole stack
+  stack:
+    name: Full stack in Docker (PostGIS, GeoServer, API, portal)
+    runs-on: ubuntu-latest
+    needs: [static, frontend]
+    timeout-minutes: 30
+    # WHY. The postgis job above runs the API from a checkout against a
+    # service container. Nothing had ever built the images, started
+    # docker-compose.yml, or run GeoServer -- which is what a deployment and
+    # the offline base map actually depend on. This job does exactly what the
+    # README tells a person to do, and fails where that person would.
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Build and start
+        run: docker compose up -d --build
+
+      - name: Database seeded and API healthy
+        # The Postgres entrypoint runs the seed on first boot. pg_isready can
+        # report ready over the local socket while that is still running, so
+        # wait on the API answering with real rows, not on container health.
+        run: |
+          for i in $(seq 1 90); do
+            body=$(curl -sf http://localhost:8000/api/v1/health || true)
+            if echo "$body" | grep -q '"mines": *[1-9]'; then
+              echo "API up with data after $((i*5))s: $body"; exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::API never answered with seeded data"
+          docker compose ps; docker compose logs --tail 200 postgis api
+          exit 1
+
+      - name: Portal serves, and proxies the API
+        # Through nginx on :5173 -- the path a browser takes. A broken
+        # /api/ proxy blanks every layer while the API itself looks fine.
+        # Waits for nginx to listen first. Compose starts the web container
+        # only once the API is healthy, so the portal comes up after the step
+        # above has already passed; the first run of this job probed port
+        # 5173 in the same second nginx logged "start worker process" and
+        # failed on a refused connection, with the stack otherwise fine.
+        run: |
+          for i in $(seq 1 30); do
+            curl -sf -o /dev/null http://localhost:5173/ && break
+            sleep 2
+          done
+          curl -sf http://localhost:5173/ | grep -q '<div id="root">' \
+            || { echo "::error::portal did not serve index.html"; docker compose logs --tail 80 web; exit 1; }
+          curl -sf http://localhost:5173/api/v1/health | grep -q '"status"' \
+            || { echo "::error::portal's /api proxy did not reach the API"; docker compose logs --tail 80 web api; exit 1; }
+          echo "portal and proxy ok"
+
+      - name: GeoServer publishes the layers
+        # init-geoserver.sh creates the workspace, datastore, layers and
+        # styles, then verifies WFS GetCapabilities lists them.
+        run: GS=http://localhost:8080/geoserver ./geoserver/init-geoserver.sh
+
+      - name: WMS draws a map, not an error
+        # A WMS request that fails still answers 200, with an XML exception
+        # in place of the picture. The offline base map is exactly this call,
+        # so check the bytes are a PNG.
+        run: |
+          url="http://localhost:5173/geoserver/minewatch/wms?service=WMS&version=1.3.0&request=GetMap&layers=minewatch:mine_boundary&styles=&crs=EPSG:4326&bbox=16,77,23,87&width=512&height=512&format=image/png"
+          curl -sf -o /tmp/map.png "$url"
+          head -c 8 /tmp/map.png | od -An -tx1 | tr -d ' \n' | grep -q '^89504e470d0a1a0a' \
+            || { echo "::error::WMS returned something other than a PNG"; head -c 600 /tmp/map.png; exit 1; }
+          echo "WMS GetMap ok, $(stat -c%s /tmp/map.png) bytes"
+
+      - name: Every endpoint answers, through the portal's proxy
+        run: python data/check_api_live.py --base http://localhost:5173
+
+      - name: Logs
+        if: always()
+        run: docker compose logs --tail 300

@@ -66,6 +66,8 @@ import ogc  # noqa: E402
 import volumetry as vol  # noqa: E402
 import notices  # noqa: E402
 import worklist  # noqa: E402
+import streetview  # noqa: E402
+import grades as grade_rule  # noqa: E402
 import watch  # noqa: E402
 
 TODAY = date(2026, 8, 6)
@@ -830,18 +832,16 @@ class Model:
             key=lambda x: -(x["ratio_surveyed_to_accounted"] or 0))
 
         # grade slippage
-        bands_by_mineral = {
-            mid: sorted(gs, key=lambda g: float(g["quality_min"]))
-            for mid, gs in self.grades_by_mineral.items()
-        }
         self.v_slippage = []
         for g in self.grade_analysis:
             dg = self.grades[g["declared_grade_id"]]
-            m_ = self.mines.get(g["mine_id"])
-            bands = bands_by_mineral.get(m_["mineral_id"], []) if m_ else []
+            # Bands of the DECLARED grade's mineral, exactly as the SQL view
+            # joins them, and one band per assay by the shared edge rule. This
+            # used to take the first band after a sort, which was right at an
+            # edge only because of the sort order.
+            bands = self.grades_by_mineral.get(dg["mineral_id"], [])
             av = float(g["assayed_value"])
-            ag = next((b for b in bands
-                       if float(b["quality_min"]) <= av <= float(b["quality_max"])), None)
+            ag = grade_rule.band_for(av, bands)
             if ag is None or float(ag["basic_price"]) <= float(dg["basic_price"]):
                 continue
             m = self.mines[g["mine_id"]]
@@ -1548,6 +1548,20 @@ class Api:
                           "properties": {k: v for k, v in f.items()
                                          if k != "geometry"}})
         return self.fc(feats)
+
+    # ================================================================
+    # Street-level 360 panoramas -- api/streetview.py, shared with the
+    # PostGIS API so the catalogue exists once.
+    # ================================================================
+    def streetview_panoramas(self, q):
+        return streetview.geojson()
+
+    def streetview_image(self, name):
+        path = streetview.image_path(name)
+        # A file is handed back to do_GET as a marker rather than as JSON, so
+        # it goes out through _serve_file with the same Range support and
+        # cache headers every other static file here gets.
+        return {"__file__": path} if path else None
 
     # ================================================================
     # Archive watch
@@ -2879,10 +2893,10 @@ def _assess_polygon(M, poly, name=None, mineral_id=None):
 
     grade = None
     if wgcv and mineral_id:
-        for g in M.grades_by_mineral.get(mineral_id, []):
-            if float(g["quality_min"]) <= wgcv <= float(g["quality_max"]):
-                grade = g
-                break
+        # Shared edge rule (api/grades.py). This loop used to walk bands in
+        # insertion order, highest first, and so put an edge value in the
+        # UPPER band -- the opposite of the slippage view.
+        grade = grade_rule.band_for(wgcv, M.grades_by_mineral.get(mineral_id, []))
 
     a = prosp.assess(
         gross_ha=gross_ha, available_ha=available_ha, constraint_ha=constraint_ha,
@@ -2964,10 +2978,10 @@ def _assess_indexed(M, poly, name=None, want_geom=False, mineral_id=None):
 
     grade = None
     if wgcv and mineral_id:
-        for g in M.grades_by_mineral.get(mineral_id, []):
-            if float(g["quality_min"]) <= wgcv <= float(g["quality_max"]):
-                grade = g
-                break
+        # Shared edge rule (api/grades.py). This loop used to walk bands in
+        # insertion order, highest first, and so put an edge value in the
+        # UPPER band -- the opposite of the slippage view.
+        grade = grade_rule.band_for(wgcv, M.grades_by_mineral.get(mineral_id, []))
 
     a = prosp.assess(
         gross_ha=gross_ha, available_ha=available_ha, constraint_ha=constraint_ha,
@@ -3138,6 +3152,8 @@ class Handler(BaseHTTPRequestHandler):
 
         if result is None:
             return self._send({"detail": "Not found"}, 404)
+        if isinstance(result, dict) and "__file__" in result:
+            return self._serve_file(Path(result["__file__"]), p)
         self._send(result)
 
     def route(self, p, q, A):
@@ -3204,6 +3220,7 @@ class Handler(BaseHTTPRequestHandler):
             f"{B}/imagery/local": A.local_imagery,
             f"{B}/watch/poll": A.watch_poll,
             f"{B}/spatial/real-sites.geojson": A.real_sites_layer,
+            f"{B}/streetview/panoramas.geojson": A.streetview_panoramas,
             f"{B}/spatial/imported.geojson": A.imported_layer,
             f"{B}/spatial/change.geojson": A.change_layer,
             f"{B}/spatial/change-outside.geojson": A.change_outside_layer,
@@ -3249,6 +3266,9 @@ class Handler(BaseHTTPRequestHandler):
         m = re.fullmatch(rf"{B}/notices/([\w-]+)/(\d+)", p)
         if m:
             return A.notice(m.group(1), int(m.group(2)), q)
+        m = re.fullmatch(rf"{B}/streetview/image/([\w.-]+)", p)
+        if m:
+            return A.streetview_image(m.group(1))
         m = re.fullmatch(rf"{B}/mines/(\d+)/pit-history", p)
         if m:
             return A.pit_history(int(m.group(1)))

@@ -152,9 +152,15 @@ def districts():
 @app.get("/api/v1/ref/areas")
 def areas():
     return fetch("""
-        SELECT a.id, a.name, a.code, c.name AS coalfield, d.name AS hq_district
+        SELECT a.id, a.name, a.code, c.name AS coalfield,
+               -- The multi-mineral names. "coalfield" is kept for any client
+               -- still reading it, but a mining field is not always a
+               -- coalfield, and the portal reads field / field_type / state.
+               c.name AS field, c.field_type, s.name AS state,
+               d.name AS hq_district
         FROM mine_master.area a
         JOIN mine_master.mining_field c ON c.id = a.mining_field_id
+        LEFT JOIN mine_master.state s    ON s.id = c.state_id
         LEFT JOIN mine_master.district d ON d.id = a.hq_district_id
         ORDER BY a.name
     """)
@@ -163,8 +169,14 @@ def areas():
 @app.get("/api/v1/ref/grades")
 def grades():
     return fetch("""
-        SELECT id, code, quality_min, quality_max, basic_price
-        FROM mine_master.mineral_grade ORDER BY quality_max DESC
+        SELECT g.id, g.code, g.quality_min, g.quality_max, g.basic_price,
+               -- A band is meaningless without its unit: 4.2 is a specific
+               -- gravity, 4200 is kcal/kg. Missing, the portal rendered
+               -- "undefined" where the unit belongs.
+               mn.name AS mineral, mn.quality_unit, mn.quality_label
+        FROM mine_master.mineral_grade g
+        JOIN mine_master.mineral mn ON mn.id = g.mineral_id
+        ORDER BY g.quality_max DESC
     """)
 
 
@@ -281,6 +293,7 @@ def mine_detail(mine_id: int):
     mine = fetch_one("""
         SELECT m.*, a.name AS area, a.code AS area_code,
                cf.name AS coalfield,
+               cf.name AS field, cf.field_type, mn.name AS mineral,
                d.name AS district, md.name AS mandal, v.name AS village,
                v.population AS village_population,
                co.name AS company, co.company_type, co.phone, co.email,
@@ -288,6 +301,7 @@ def mine_detail(mine_id: int):
         FROM mine_master.mine m
         JOIN mine_master.area a       ON a.id = m.area_id
         JOIN mine_master.mining_field cf ON cf.id = a.mining_field_id
+        LEFT JOIN mine_master.mineral mn ON mn.id = m.mineral_id
         JOIN mine_master.district d   ON d.id = m.district_id
         LEFT JOIN mine_master.mandal md ON md.id = m.mandal_id
         LEFT JOIN mine_master.village v ON v.id = m.village_id
@@ -299,9 +313,11 @@ def mine_detail(mine_id: int):
 
     grades = fetch("""
         SELECT g.id, g.code, g.quality_min, g.quality_max, g.basic_price,
+               mn.quality_label, mn.quality_unit,
                mg.is_primary, mg.share_pct
         FROM mine_master.mine_grade mg
         JOIN mine_master.mineral_grade g ON g.id = mg.grade_id
+        JOIN mine_master.mineral mn      ON mn.id = g.mineral_id
         WHERE mg.mine_id = %s ORDER BY mg.is_primary DESC, mg.share_pct DESC
     """, (mine_id,))
 
@@ -411,9 +427,24 @@ def mine_detail(mine_id: int):
 
     docs = fetch("""
         SELECT id, category, title, version, status, valid_until, uploaded_at,
+               page_count, ocr_status,
                (valid_until IS NOT NULL AND valid_until < CURRENT_DATE) AS expired
         FROM documents.document WHERE mine_id = %s ORDER BY category
     """, (mine_id,))
+    # Fields read out of each document's text, counted the way
+    # /documents/coverage and the discrepancy list read them -- on demand, via
+    # api/extraction.py -- since documents.extracted_field is not populated.
+    fields_by_doc = {}
+    for pg in fetch("""
+        SELECT pg.document_id, pg.page_no, pg.text
+        FROM documents.document_page pg
+        JOIN documents.document d ON d.id = pg.document_id
+        WHERE d.mine_id = %s AND pg.text IS NOT NULL
+    """, (mine_id,)):
+        fields_by_doc[pg["document_id"]] = (
+            fields_by_doc.get(pg["document_id"], 0)
+            + len(extr.extract(pg["text"], pg["page_no"])))
+    docs = [dict(d, fields=fields_by_doc.get(d["id"], 0)) for d in docs]
 
     penalties = fetch("""
         SELECT reason, amount, levied_on, paid
@@ -439,6 +470,12 @@ def mine_detail(mine_id: int):
         "grade_slippage": slippage,
         "incidents": incidents,
         "documents": docs,
+        # Where this mine's own files contradict its master record, computed
+        # by the same extraction the repository-wide list uses -- scoped to
+        # the mine rather than re-derived.
+        "document_discrepancies": [
+            x for x in document_discrepancies(limit=100000)
+            if x["mine_id"] == mine_id],
         "penalties": penalties,
     }
 
@@ -454,8 +491,19 @@ def mines_geojson(
     status: Optional[str] = None,
     mine_type: Optional[str] = None,
     bbox: Optional[str] = Query(None, description="minLon,minLat,maxLon,maxLat"),
+    # The portal sends both, and the preview server has always honoured them.
+    # Without them here the state and mineral filters did nothing on the real
+    # stack: every mine stayed on the map whatever was chosen.
+    state_id: Optional[int] = None,
+    mineral_id: Optional[int] = None,
 ):
     where, params = ["b.is_current"], []
+    if state_id:
+        where.append("d.state_id = %s")
+        params.append(state_id)
+    if mineral_id:
+        where.append("m.mineral_id = %s")
+        params.append(mineral_id)
     if district_id:
         where.append("m.district_id = %s")
         params.append(district_id)
@@ -486,13 +534,16 @@ def mines_geojson(
                 'status', m.status, 'mine_type', m.mine_type, 'area', a.name,
                 'district', d.name, 'lease_area_ha', m.lease_area_ha,
                 'rated_capacity_mtpa', m.rated_capacity_mtpa,
-                'days_to_expiry', (m.expiry_date - CURRENT_DATE)
+                'days_to_expiry', (m.expiry_date - CURRENT_DATE),
+                'mineral', mn.name, 'state', s.name
             )
         ) AS feature
         FROM spatial.mine_boundary b
         JOIN mine_master.mine m      ON m.id = b.mine_id
         JOIN mine_master.area a      ON a.id = m.area_id
         JOIN mine_master.district d  ON d.id = m.district_id
+        LEFT JOIN mine_master.mineral mn ON mn.id = m.mineral_id
+        LEFT JOIN mine_master.state s    ON s.id = d.state_id
         WHERE {' AND '.join(where)}
     """, tuple(params))
 
@@ -1117,11 +1168,13 @@ def change_geojson():
             'geometry', ST_AsGeoJSON(c.geom)::json,
             'properties', json_build_object(
                 'detection_id', c.id, 'mine_id', c.mine_id,
+                'mine_code', m.mine_code,
                 'change_ha', c.change_ha,
                 'outside_boundary_ha', c.outside_boundary_ha,
                 'from_date', c.from_date, 'to_date', c.to_date)
         ) AS feature
         FROM spatial.change_detection c
+        LEFT JOIN mine_master.mine m ON m.id = c.mine_id
     """)
 
 
@@ -1227,6 +1280,7 @@ import ogc
 import volumetry as vol
 import notices
 import worklist
+import streetview
 
 # watch.py is the odd one out: it lives in data/ rather than api/, because it
 # is a polling script with its own CLI that happens to expose two functions
@@ -1386,6 +1440,10 @@ def _gather_facts(geom_sql: str, params: tuple, mineral_id=None):
         grade = fetch_one("""
             SELECT code, basic_price FROM mine_master.mineral_grade
             WHERE mineral_id = %s AND %s BETWEEN quality_min AND quality_max
+            -- At a shared band edge the value is in the band it does not
+            -- exceed (api/grades.py). Without an ORDER BY, LIMIT 1 returned
+            -- whichever band the planner reached first.
+            ORDER BY quality_max ASC
             LIMIT 1
         """, (mineral_id, float(bh["wgcv"])))
 
@@ -1406,9 +1464,9 @@ def _gather_facts(geom_sql: str, params: tuple, mineral_id=None):
     )
 
 
-def _available_geojson(geom_sql: str, params: tuple) -> dict:
+def _available_geojson(geom_sql: str, params: tuple, block_id: Optional[int] = None) -> dict:
     """The part of the polygon that is actually available, as drawable geometry."""
-    return _geojson(f"""
+    fc = _geojson(f"""
         WITH g AS (SELECT {geom_sql} AS geom),
         {_HARD_UNION}
         SELECT json_build_object(
@@ -1419,11 +1477,17 @@ def _available_geojson(geom_sql: str, params: tuple) -> dict:
             'properties', json_build_object('kind', 'available')) AS feature
         FROM g LEFT JOIN hard ON true
     """, params + (_HABITATION_STANDOFF_M, list(_HARD_LAYERS)))
+    # A block's available ground says which block it belongs to, as it does
+    # on the preview server; a point scan has no block and says nothing.
+    if block_id is not None:
+        for f in fc.get("features", []):
+            f["properties"]["block_id"] = block_id
+    return fc
 
 
 @app.get("/api/v1/exploration/blocks.geojson")
 def blocks_geojson():
-    return _geojson("""
+    fc = _geojson("""
         SELECT json_build_object(
             'type', 'Feature', 'id', b.id,
             'geometry', ST_AsGeoJSON(b.geom)::json,
@@ -1433,6 +1497,19 @@ def blocks_geojson():
         ) AS feature
         FROM exploration.prospect_block b
     """)
+    # The map colours every block by its verdict. This layer used to carry
+    # no verdict at all on the PostGIS backend, so on the real stack every
+    # block drew as "Insufficient data" grey while the preview showed Prime,
+    # Viable and Marginal. The assessment is the one prospectivity() already
+    # makes -- the same scorer, not a second implementation of it.
+    assessed = {a["block_id"]: a for a in prospectivity()}
+    for f in fc.get("features", []):
+        p = f["properties"]
+        a = assessed.get(p["id"], {})
+        p["verdict"] = a.get("verdict")
+        p["recoverable_mt"] = (a.get("resource") or {}).get("recoverable_mt")
+        p["method"] = (a.get("method") or {}).get("method")
+    return fc
 
 
 @app.get("/api/v1/exploration/boreholes.geojson")
@@ -1449,9 +1526,11 @@ def boreholes_geojson(block_id: Optional[int] = None):
                 'mineralised', (s.net_thickness_m > 0),
                 'net_thickness_m', ROUND(s.net_thickness_m::numeric, 2),
                 'first_seam_depth_m', s.first_seam_depth_m,
-                'weighted_quality', s.weighted_quality)
+                'weighted_quality', s.weighted_quality,
+                'drilled_on', h.drilled_on, 'agency', h.agency)
         ) AS feature
         FROM exploration.v_borehole_summary s
+        JOIN exploration.borehole h ON h.id = s.borehole_id
         {where}
     """, params)
 
@@ -1503,7 +1582,7 @@ def block_assess(block_id: int):
                                      mineral_id=b.get("mineral_id")))
     a.update({"block_id": b["id"], "block_code": b["block_code"],
               "area": b["area"], "district": b["district"]})
-    a["available_geojson"] = _available_geojson(geom_sql, (block_id,))
+    a["available_geojson"] = _available_geojson(geom_sql, (block_id,), block_id=block_id)
     a["boreholes"] = fetch("""
         SELECT s.bh_code, s.total_depth_m, (s.net_thickness_m > 0) AS mineralised,
                ROUND(s.net_thickness_m::numeric, 2) AS net_thickness_m,
@@ -1614,12 +1693,32 @@ def sweep(
     # ST_SquareGrid works in the units of the SRID, so the grid is built in a
     # metre CRS and handed back as 4326. Building it in degrees would give
     # cells that are visibly wider than they are tall this far from the equator.
+    #
+    # Each cell also carries its borehole count, computed here in one pass,
+    # because an undrilled cell is skipped and must not cost a full assessment
+    # first. This loop used to run _gather_facts -- several spatial queries --
+    # for every cell and only then discard the empty ones, which is most of a
+    # district. Through the portal's nginx proxy a district sweep exceeded the
+    # 60-second upstream timeout and answered 504 Gateway Timeout: the button
+    # could not work on a real deployment. The count uses exactly the view and
+    # predicate _gather_facts counts with (v_borehole_summary, ST_Within), so a
+    # cell is skipped here if and only if it would have been skipped before.
+    # ORDER BY pins the cell numbering the loop below assigns.
     cells = fetch("""
-        SELECT ST_AsText(ST_Transform((g).geom, 4326)) AS wkt
-        FROM ST_SquareGrid(
-            %s,
-            ST_Transform(ST_MakeEnvelope(%s, %s, %s, %s, 4326), 3857)
-        ) AS g
+        WITH grid AS (
+            SELECT (g).i AS gi, (g).j AS gj, ST_Transform((g).geom, 4326) AS geom
+            FROM ST_SquareGrid(
+                %s,
+                ST_Transform(ST_MakeEnvelope(%s, %s, %s, %s, 4326), 3857)
+            ) AS g
+        )
+        SELECT ST_AsText(grid.geom) AS wkt,
+               ST_X(ST_Centroid(grid.geom)) AS lon,
+               ST_Y(ST_Centroid(grid.geom)) AS lat,
+               (SELECT count(*) FROM exploration.v_borehole_summary s
+                 WHERE ST_Within(s.geom, grid.geom)) AS n_bh
+        FROM grid
+        ORDER BY grid.gi, grid.gj
     """, (cell_km * 1000.0, x1, y1, x2, y2))
 
     if len(cells) > 4000:
@@ -1628,6 +1727,10 @@ def sweep(
 
     feats, ranked, counts = [], [], {}
     for i, c in enumerate(cells):
+        if not c["n_bh"]:
+            # Undrilled: "Insufficient data" without spending a query on it.
+            counts["Insufficient data"] = counts.get("Insufficient data", 0) + 1
+            continue
         geom_sql = "ST_GeomFromText(%s, 4326)"
         facts = _gather_facts(geom_sql, (c["wkt"],))
         if facts["n_coal_boreholes"] < prosp.MIN_BOREHOLES and facts["n_boreholes"] == 0:
@@ -1647,11 +1750,18 @@ def sweep(
         }
         feats.append({"wkt": c["wkt"], "props": props, "reasons": a["reasons"]})
         if a["resource"]["recoverable_mt"]:
-            ranked.append(props | {"reasons": a["reasons"]})
+            # lon/lat are what the portal scans when a ranked cell is
+            # clicked; without them the click scanned nowhere.
+            ranked.append(props | {"lon": round(float(c["lon"]), 6),
+                                   "lat": round(float(c["lat"]), 6),
+                                   "reasons": a["reasons"]})
 
+    # Each cell's feature id is its cell number, as on the preview server, so
+    # a client can address a cell in the layer it was ranked from.
     cells_gj = _geojson("""
         SELECT json_build_object(
             'type', 'Feature',
+            'id', (f.props::json ->> 'cell')::int,
             'geometry', ST_AsGeoJSON(ST_GeomFromText(f.wkt, 4326))::json,
             'properties', f.props::json) AS feature
         FROM unnest(%s::text[], %s::text[]) AS f(wkt, props)
@@ -1694,7 +1804,7 @@ def document_coverage():
     OCR'd is a search that misses things, and the number of pages nobody can
     read yet is the honest measure of that.
     """
-    return fetch_one("""
+    out = dict(fetch_one("""
         SELECT
             (SELECT count(*) FROM documents.document)                      AS documents,
             (SELECT count(*) FROM documents.document_page)                 AS pages_total,
@@ -1711,7 +1821,23 @@ def document_coverage():
             ROUND((100.0 * (SELECT count(*) FROM documents.document_page WHERE text IS NOT NULL)
                    / NULLIF((SELECT count(*) FROM documents.document_page), 0))::numeric, 1)
                                                                             AS searchable_pct
-    """)
+    """))
+    out["by_ocr_status"] = {r["ocr_status"]: r["n"] for r in fetch(
+        "SELECT ocr_status, count(*) AS n FROM documents.document GROUP BY ocr_status")}
+    # Fields are extracted from page text on demand, by api/extraction.py --
+    # documents.extracted_field is not populated -- so count them the way the
+    # discrepancy list finds them. Counting the empty table would report zero
+    # fields while the discrepancy list beside it shows figures read from them.
+    pages = fetch("SELECT document_id, page_no, text FROM documents.document_page "
+                  "WHERE text IS NOT NULL")
+    per_doc = {}
+    for pg in pages:
+        n = len(extr.extract(pg["text"], pg["page_no"]))
+        if n:
+            per_doc[pg["document_id"]] = per_doc.get(pg["document_id"], 0) + n
+    out["fields_extracted"] = sum(per_doc.values())
+    out["documents_with_fields"] = len(per_doc)
+    return out
 
 
 @app.get("/api/v1/documents/search")
@@ -2394,7 +2520,11 @@ def _finding_for(ground: str, mine_id: int):
     is correct, which is precisely the argument a notice must not invite.
     """
     if ground == "pit_beyond":
-        return fetch_one("SELECT * FROM spatial.v_pit_beyond_boundary "
+        # pct_beyond is what the notice states alongside the hectares; the
+        # analysis endpoint already computed it and the notice did not.
+        return fetch_one("SELECT *, ROUND((100.0 * beyond_ha / NULLIF(pit_ha, 0))"
+                         "::numeric, 1) AS pct_beyond "
+                         "FROM spatial.v_pit_beyond_boundary "
                          "WHERE mine_id = %s", (mine_id,))
     if ground == "dump_outside":
         return fetch_one("SELECT * FROM spatial.v_dump_outside_lease "
@@ -2667,6 +2797,30 @@ def watch_poll(lookback: int = 21):
             "usable": sum(1 for e in events if e.get("usable")),
             "events": events[:40],
             "status": watch.status()}
+
+
+# ======================================================================
+# Street-level 360 panoramas
+#
+# Field photographs pinned where they were taken, opened in an in-browser
+# 360 viewer. Read from disk through api/streetview.py -- the same module
+# the preview server imports -- rather than the database: pictures of
+# ground, not records about a lease. The image itself is served under
+# /api/v1 so the existing /api/ proxy carries it in the Docker stack too.
+# ======================================================================
+
+@app.get("/api/v1/streetview/panoramas.geojson")
+def streetview_panoramas():
+    return streetview.geojson()
+
+
+@app.get("/api/v1/streetview/image/{name}")
+def streetview_image(name: str):
+    from fastapi.responses import FileResponse
+    path = streetview.image_path(name)
+    if not path:
+        raise HTTPException(404, "no such panorama")
+    return FileResponse(path, headers={"Cache-Control": "public, max-age=3600"})
 
 
 # ======================================================================

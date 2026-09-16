@@ -127,8 +127,26 @@ def main() -> int:
     print("MineWatch — static checks on the PostGIS API\n")
     print(f"  schema: {len(tables)} tables, {len(views)} views\n")
 
+    # ---- 0. the inputs actually parsed -----------------------------------
+    #
+    # Every check below is a set difference, and a set difference against an
+    # empty set is empty -- which reads as "no problems found". So if a pattern
+    # here stops matching, this file becomes an expensive way to print PASSED.
+    # That is not hypothetical: validate_seed.py was checking nothing at all
+    # for spatial.ore_seam because the table had been renamed under it, and it
+    # reported ok. These guards make an empty extraction a failure, so the next
+    # refactor that outruns a pattern says so instead of going quiet.
+    check(f"schema parsed ({len(tables)} tables, {len(views)} views)",
+          len(tables) > 20 and len(views) > 5,
+          "the CREATE TABLE / CREATE VIEW patterns matched almost nothing - "
+          "01_schema.sql changed shape and every check below is now vacuous")
+
     # ---- 1. route parity -------------------------------------------------
     a, p = api_routes(api_src), preview_routes(prev_src)
+    check(f"routes were extracted ({len(a)} API / {len(p)} preview)",
+          len(a) > 40 and len(p) > 40,
+          "the @app.get / preview route patterns matched almost nothing, so "
+          "'route parity' below compares two empty sets and cannot fail")
     only_preview = sorted(p - a)
     only_api = sorted(a - p)
     check(f"route parity ({len(a)} API / {len(p)} preview)",
@@ -142,6 +160,10 @@ def main() -> int:
     known = set(tables) | set(views)
     refs = set(re.findall(r"(?:FROM|JOIN|INTO|UPDATE)\s+(\w+\.\w+)", api_src))
     unknown = sorted(r for r in refs if r not in known)
+    check(f"table references were found ({len(refs)} distinct)",
+          len(refs) > 20,
+          "the FROM/JOIN/INTO pattern matched almost nothing in api/main.py, "
+          "so the existence check below has nothing to verify")
     check(f"tables referenced by the API exist ({len(refs)} distinct)",
           not unknown, "unknown: " + ", ".join(unknown))
 
@@ -194,17 +216,80 @@ def main() -> int:
                 if tok not in views[vname]:
                     view_col_bad.append(
                         vname + " has no column " + tok)
+    # Renaming _finding_for() would leave `ff` None, skip the loop entirely and
+    # still print ok -- switching off the one check the comment above calls the
+    # place the bug class actually lives.
+    check("the notice-grounds check found _finding_for()",
+          ff is not None,
+          "api/main.py no longer defines _finding_for(), so the grounds check "
+          "examined nothing - repoint the pattern at its new name")
     check("notice grounds filter on columns that exist",
           not view_col_bad, chr(10).join(sorted(set(view_col_bad))))
 
     # ---- 4. shared modules are actually shared ---------------------------
     for mod, why in (("ogc", "the OGC/STAC catalogue"),
                      ("prospectivity", "the prospectivity scorer"),
-                     ("volumetry", "the pit volume arithmetic")):
+                     ("volumetry", "the pit volume arithmetic"),
+                     ("streetview", "the 360 panorama catalogue")):
         in_api = re.search(rf"^import {mod}\b", api_src, re.M) is not None
         in_prev = re.search(rf"^import {mod}\b", prev_src, re.M) is not None
         check(f"{why} is imported by both backends", in_api and in_prev,
               f"api/main.py: {in_api}   data/preview_server.py: {in_prev}")
+
+    # ---- 4b. one grade band per value, the same one on both backends -----
+    #
+    # Adjacent notified bands share an edge. A lookup that does not say which
+    # band owns the edge answers by accident -- BETWEEN matched both, a sorted
+    # list answered "lower", an unsorted one "upper" -- and real PostGIS
+    # flagged an honestly declared mine for royalty short-levy because of it.
+    # The rule is api/grades.py: the band the value does not exceed.
+    import grades  # noqa: E402
+    edge = [{"code": "SG-4.2+", "quality_min": 4.2, "quality_max": 4.5},
+            {"code": "SG-4.0", "quality_min": 4.0, "quality_max": 4.2}]
+    rule_ok = (
+        grades.band_for(4.2, edge)["code"] == "SG-4.0"
+        and grades.band_for(4.2, list(reversed(edge)))["code"] == "SG-4.0"
+        and grades.band_for(4.3, edge)["code"] == "SG-4.2+"
+        and grades.band_for(3.9, edge) is None
+    )
+    check("grade band rule: an edge value is in the band it does not exceed",
+          rule_ok, "api/grades.band_for gave a different answer at or near an edge")
+
+    # The SQL has to say the same thing: every band lookup ordered so the
+    # lowest quality_max wins. Checked in the API and the schema's views.
+    unordered = []
+    for label, text in (("api/main.py", api_src), ("db/01_schema.sql", schema_sql)):
+        for m in re.finditer(r"BETWEEN\s+\w*\.?quality_min\s+AND\s+\w*\.?quality_max", text):
+            tail = text[m.end():m.end() + 400]
+            if not re.search(r"ORDER\s+BY\s+\w*\.?quality_max\s+ASC", tail):
+                line = text.count("\n", 0, m.start()) + 1
+                unordered.append(f"{label}:{line}")
+    band_lookups = len(re.findall(r"BETWEEN\s+\w*\.?quality_min", api_src + schema_sql))
+    check(f"SQL grade band lookups choose one band ({band_lookups} found)",
+          band_lookups > 0 and not unordered,
+          ("no band lookups found - the pattern no longer matches the SQL"
+           if band_lookups == 0 else
+           "BETWEEN on a grade band without ORDER BY quality_max ASC: "
+           + ", ".join(unordered)))
+
+    # ---- 4c. every table GeoServer publishes exists ----------------------
+    #
+    # The init script's datastore points at the spatial schema, and GeoServer
+    # reads a feature type naming a table that is not there as a request to
+    # create one -- it refuses with "no attributes were specified". The script
+    # still named spatial.coal_seam, renamed to ore_seam in the multi-mineral
+    # migration, and the only thing that noticed was a ten-minute Docker job.
+    gs_src = (ROOT / "geoserver" / "init-geoserver.sh").read_text(encoding="utf-8")
+    gs_schema = re.search(r'"@key\\":\\"schema\\",\s*\\"\$\\":\\"(\w+)', gs_src)
+    gs_schema = gs_schema.group(1) if gs_schema else "spatial"
+    layers = re.findall(r'^publish\s+"(\w+)"', gs_src, re.M)
+    missing_layers = [t for t in layers
+                      if f"{gs_schema}.{t}" not in tables and f"{gs_schema}.{t}" not in views]
+    check(f"every layer GeoServer publishes is a table in {gs_schema} ({len(layers)} layers)",
+          len(layers) > 3 and not missing_layers,
+          ("no publish lines found - the pattern no longer matches init-geoserver.sh"
+           if len(layers) <= 3 else
+           "not in db/01_schema.sql: " + ", ".join(f"{gs_schema}.{t}" for t in missing_layers)))
 
     # ---- 5. no second implementation of the volume ----------------------
     # The whole point of importing volumetry is that neither backend does the

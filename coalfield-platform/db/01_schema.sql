@@ -866,9 +866,21 @@ JOIN mine_master.mineral_grade dg ON dg.id = g.declared_grade_id
 -- can therefore price a shortfall against another mineral's notified rate,
 -- in a view whose whole purpose is computing royalty owed. data/preview_server.py
 -- has always looked bands up per mineral; this is the SQL catching up.
-JOIN mine_master.mineral_grade ag
-  ON ag.mineral_id = dg.mineral_id
- AND g.assayed_value BETWEEN ag.quality_min AND ag.quality_max
+--
+-- And the analysed band must be ONE band. Adjacent bands share an edge
+-- (Barytes SG-4.0 is 4.00-4.20, SG-4.2+ is 4.20-4.50), so a plain BETWEEN
+-- join matched an assay of exactly 4.2 to both, and the higher-priced one
+-- produced a slippage row: mine MGP/OC/0047 was flagged twice for royalty
+-- it did not owe. The rule, shared with api/grades.py: a value belongs to
+-- the band it does not exceed, so at an edge the lowest quality_max wins.
+JOIN LATERAL (
+    SELECT b.*
+    FROM mine_master.mineral_grade b
+    WHERE b.mineral_id = dg.mineral_id
+      AND g.assayed_value BETWEEN b.quality_min AND b.quality_max
+    ORDER BY b.quality_max ASC
+    LIMIT 1
+) ag ON TRUE
 WHERE ag.basic_price > dg.basic_price;
 
 -- Per-mine outstanding across all revenue heads.

@@ -1,0 +1,16 @@
+# Build context for api/Dockerfile is this whole directory, so keep the heavy
+# and irrelevant parts out of it. Without this every `docker compose build`
+# would upload node_modules and ~300 MB of drone rasters to the daemon just to
+# copy a handful of Python files.
+**/node_modules
+**/__pycache__
+**/*.pyc
+**/.venv
+web/dist
+web/dist-static
+cloudflare/dist
+data/imagery/*.tif
+data/imagery/*.tiff
+data/imagery/_*
+data/imagery/_thumbs
+.git

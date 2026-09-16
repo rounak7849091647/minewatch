@@ -90,6 +90,7 @@ export const api = {
   localImagery: ()   => get('/imagery/local'),
   watchPoll: ()      => get('/watch/poll'),
   realSitesLayer: () => get('/spatial/real-sites.geojson'),
+  panoramaLayer: ()  => get('/streetview/panoramas.geojson'),
   importedReport: () => get('/imported/report'),
   importedLayer: ()  => get('/spatial/imported.geojson'),
   notice: (ground, mineId) => get(`/notices/${ground}/${mineId}`),
