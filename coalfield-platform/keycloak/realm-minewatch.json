@@ -1,22 +1,4 @@
 {
-  "_comment": [
-    "MineWatch realm, imported at container start.",
-    "",
-    "The three officer roles from the prototype's drop-down become real realm",
-    "roles, and the jurisdiction that was a client-side filter becomes claims",
-    "in the token: mw_scope, mw_districts, mw_sensitive. Those are the three",
-    "values db/04_security.sql reads as app.scope, app.district_ids and",
-    "app.sensitive, so a service's whole job is to copy them from the verified",
-    "token into SET LOCAL and let the database do the rest.",
-    "",
-    "The claims are deliberately NOT called 'scope': that name is already an",
-    "OAuth claim and overwriting it breaks token introspection.",
-    "",
-    "This is a development realm. The users and passwords below are fixtures",
-    "for CI and local demos, in the same class as coal/coal elsewhere in this",
-    "repository. A production realm is provisioned separately, with no static",
-    "passwords, MFA required, and tokens signed by a key the Department holds."
-  ],
   "realm": "minewatch",
   "enabled": true,
   "sslRequired": "none",
@@ -26,11 +8,26 @@
   "ssoSessionIdleTimeout": 1800,
   "roles": {
     "realm": [
-      { "name": "field_officer", "description": "Own districts. No subsidence or eco-sensitive layers." },
-      { "name": "area_officer", "description": "Own areas and districts, including sensitive layers." },
-      { "name": "executive", "description": "Every district, every layer." },
-      { "name": "dept_admin", "description": "Users, jurisdictions, rate master, templates." },
-      { "name": "auditor", "description": "Read-only, including the audit log." }
+      {
+        "name": "field_officer",
+        "description": "Own districts. No subsidence or eco-sensitive layers."
+      },
+      {
+        "name": "area_officer",
+        "description": "Own areas and districts, including sensitive layers."
+      },
+      {
+        "name": "executive",
+        "description": "Every district, every layer."
+      },
+      {
+        "name": "dept_admin",
+        "description": "Users, jurisdictions, rate master, templates."
+      },
+      {
+        "name": "auditor",
+        "description": "Read-only, including the audit log."
+      }
     ]
   },
   "clients": [
@@ -42,9 +39,17 @@
       "standardFlowEnabled": true,
       "directAccessGrantsEnabled": true,
       "serviceAccountsEnabled": false,
-      "redirectUris": ["http://localhost:5173/*", "http://localhost:8002/*"],
-      "webOrigins": ["http://localhost:5173", "http://localhost:8002"],
-      "attributes": { "pkce.code.challenge.method": "S256" },
+      "redirectUris": [
+        "http://localhost:5173/*",
+        "http://localhost:8002/*"
+      ],
+      "webOrigins": [
+        "http://localhost:5173",
+        "http://localhost:8002"
+      ],
+      "attributes": {
+        "pkce.code.challenge.method": "S256"
+      },
       "protocolMappers": [
         {
           "name": "mw_scope",
@@ -97,12 +102,26 @@
       "lastName": "Officer",
       "email": "field.officer@example.invalid",
       "attributes": {
-        "mw_scope": ["district"],
-        "mw_districts": ["3"],
-        "mw_sensitive": ["false"]
+        "mw_scope": [
+          "district"
+        ],
+        "mw_districts": [
+          "3"
+        ],
+        "mw_sensitive": [
+          "false"
+        ]
       },
-      "credentials": [{ "type": "password", "value": "field", "temporary": false }],
-      "realmRoles": ["field_officer"]
+      "credentials": [
+        {
+          "type": "password",
+          "value": "field",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "field_officer"
+      ]
     },
     {
       "username": "area.officer",
@@ -112,12 +131,26 @@
       "lastName": "Officer",
       "email": "area.officer@example.invalid",
       "attributes": {
-        "mw_scope": ["district"],
-        "mw_districts": ["3"],
-        "mw_sensitive": ["true"]
+        "mw_scope": [
+          "district"
+        ],
+        "mw_districts": [
+          "3"
+        ],
+        "mw_sensitive": [
+          "true"
+        ]
       },
-      "credentials": [{ "type": "password", "value": "area", "temporary": false }],
-      "realmRoles": ["area_officer"]
+      "credentials": [
+        {
+          "type": "password",
+          "value": "area",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "area_officer"
+      ]
     },
     {
       "username": "executive",
@@ -127,12 +160,26 @@
       "lastName": "User",
       "email": "executive@example.invalid",
       "attributes": {
-        "mw_scope": ["all"],
-        "mw_districts": [""],
-        "mw_sensitive": ["true"]
+        "mw_scope": [
+          "all"
+        ],
+        "mw_districts": [
+          ""
+        ],
+        "mw_sensitive": [
+          "true"
+        ]
       },
-      "credentials": [{ "type": "password", "value": "exec", "temporary": false }],
-      "realmRoles": ["executive"]
+      "credentials": [
+        {
+          "type": "password",
+          "value": "exec",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "executive"
+      ]
     }
   ]
 }

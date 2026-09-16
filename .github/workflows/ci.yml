@@ -65,6 +65,14 @@ jobs:
         # could not start; everything above ran from a checkout and missed it.
         run: python data/check_dockerfile.py
 
+      - name: The realm file is one Keycloak will start on
+        # Keycloak parses realm-minewatch.json into its own representation and
+        # refuses to start on any field it does not know. That failure used to
+        # surface four minutes into the Docker job, with every step after it
+        # skipped; this catches it in seconds, and also holds the demo users'
+        # claims to what check_gateway.py logs in with.
+        run: python data/check_gateway.py --static-only
+
       - name: Routes and parameters match the frozen contract
         # contract/openapi.json is the specification the platform's Spring
         # Boot services are built to. A route or parameter that changes here

@@ -7,6 +7,12 @@ Does login issue the right claims, and does the gateway verify them?
 Runs in CI's stack job, after Keycloak and Kong are up and
 data/configure_gateway.py has pushed the gateway configuration.
 
+    python data/check_gateway.py --static-only
+
+checks the realm file alone and needs nothing running. That half is in the
+fast static job, because Keycloak refuses to start on a realm file it cannot
+parse and the failure only surfaces four minutes into a Docker build.
+
 WHAT IT PROVES
 
   * Each demo officer can log in, and their token carries the jurisdiction
@@ -33,6 +39,7 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+from pathlib import Path
 
 failures = []
 checks = 0
@@ -53,6 +60,68 @@ def check(name, ok, detail=""):
         for line in str(detail).splitlines():
             print(f"         {line}")
         failures.append(name)
+
+
+REALM_FILE = Path(__file__).resolve().parent.parent / "keycloak" / "realm-minewatch.json"
+
+# Keycloak parses this file into its own RealmRepresentation and refuses to
+# start on any field it does not recognise. A `_comment` key holding the notes
+# now in keycloak/README.md cost a whole stack run: the container failed at
+# import, and the eight steps after it were skipped. These are the fields the
+# realm actually uses -- anything else is a typo, or needs adding here on
+# purpose.
+REALM_KEYS = {"realm", "enabled", "sslRequired", "registrationAllowed",
+              "loginWithEmailAllowed", "accessTokenLifespan",
+              "ssoSessionIdleTimeout", "roles", "clients", "users"}
+CLIENT_KEYS = {"clientId", "name", "enabled", "publicClient", "standardFlowEnabled",
+               "directAccessGrantsEnabled", "serviceAccountsEnabled", "redirectUris",
+               "webOrigins", "attributes", "protocolMappers"}
+USER_KEYS = {"username", "enabled", "emailVerified", "firstName", "lastName",
+             "email", "attributes", "credentials", "realmRoles"}
+ROLES = {"field_officer", "area_officer", "executive", "dept_admin", "auditor"}
+CLAIMS = {"mw_scope", "mw_districts", "mw_sensitive"}
+
+
+def check_realm_file():
+    """Validate the realm file's shape. Needs nothing running."""
+    realm = json.loads(REALM_FILE.read_text(encoding="utf-8"))
+
+    unknown = set(realm) - REALM_KEYS
+    check("the realm file has no field Keycloak would refuse to start on",
+          not unknown, f"unknown top-level fields: {sorted(unknown)}")
+
+    bad = {k for c in realm.get("clients", []) for k in set(c) - CLIENT_KEYS}
+    check("client definitions carry only client fields", not bad, f"unknown: {sorted(bad)}")
+
+    bad = {k for u in realm.get("users", []) for k in set(u) - USER_KEYS}
+    check("user definitions carry only user fields", not bad, f"unknown: {sorted(bad)}")
+
+    roles = {r["name"] for r in realm.get("roles", {}).get("realm", [])}
+    check(f"the five officer roles are defined ({len(roles)} found)",
+          roles == ROLES, f"found {sorted(roles)}, expected {sorted(ROLES)}")
+
+    mapped = {m.get("config", {}).get("claim.name")
+              for c in realm.get("clients", []) for m in c.get("protocolMappers", [])}
+    check("the portal client maps the three jurisdiction claims",
+          CLAIMS <= mapped, f"claims mapped: {sorted(x for x in mapped if x)}")
+
+    # Every officer the live half logs in as has to exist here, with the
+    # password and attributes that half asserts on -- otherwise the live
+    # failure is about this file and says so four minutes later.
+    defined = {u.get("username"): u for u in realm.get("users", [])}
+    for user, password, scope, districts, sensitive, role in OFFICERS:
+        u = defined.get(user)
+        if u is None:
+            check(f"{user} is defined in the realm", False, f"users: {sorted(defined)}")
+            continue
+        attrs = u.get("attributes", {})
+        check(f"{user} carries the attributes, role and password this check logs in with",
+              attrs.get("mw_scope", [None])[0] == scope
+              and (attrs.get("mw_districts", [""])[0] or "") == districts
+              and attrs.get("mw_sensitive", [None])[0] == sensitive
+              and role in u.get("realmRoles", [])
+              and any(c.get("value") == password for c in u.get("credentials", [])),
+              f"attributes={attrs} roles={u.get('realmRoles')}")
 
 
 def token_for(keycloak, realm, username, password, timeout):
@@ -92,9 +161,21 @@ def main():
     ap.add_argument("--gateway", default="http://localhost:8002")
     ap.add_argument("--kong-admin", default="http://localhost:8003")
     ap.add_argument("--timeout", type=int, default=30)
+    ap.add_argument("--static-only", action="store_true",
+                    help="check the realm file only; needs nothing running")
     args = ap.parse_args()
 
     print("MineWatch - does login issue the right claims, and does the gateway verify them?\n")
+
+    check_realm_file()
+    if args.static_only:
+        print()
+        if failures:
+            print(f"FAILED - {len(failures)} check(s): {', '.join(failures)}")
+            return 1
+        print(f"PASSED - {checks} checks on the realm file. The rest of this "
+              f"check needs a running Keycloak and gateway.")
+        return 0
 
     tokens = {}
     for user, password, scope, districts, sensitive, role in OFFICERS:
@@ -168,7 +249,7 @@ def main():
           "are refused, 401' -- and this is the line that has to change.")
 
     print()
-    if checks < 10:
+    if checks < 18:
         print(f"FAILED - only {checks} checks ran")
         return 1
     if failures:
