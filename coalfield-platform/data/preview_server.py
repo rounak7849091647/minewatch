@@ -1713,6 +1713,13 @@ class Api:
             "status": "ok",
             "mines": len(self.M.mines),
             "backend": "preview (in-memory, Shapely)",
+            # The same field the PostGIS backend reports. This server has no
+            # identity at all -- it is one process reading JSON on a laptop --
+            # and saying so in the same word keeps the two backends' health
+            # answers the same shape, which contract/openapi.json holds them
+            # to. A frontend that hides data behind "auth": "disabled" must
+            # behave identically here.
+            "auth": "disabled",
             "capabilities": {
                 # No GeoServer process here, so no WMS.
                 "wms_basemap": False,

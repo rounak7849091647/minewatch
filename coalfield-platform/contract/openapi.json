@@ -3337,6 +3337,9 @@
        "application/json": {
         "schema": {
          "properties": {
+          "auth": {
+           "type": "string"
+          },
           "backend": {
            "type": "string"
           },
@@ -3371,6 +3374,7 @@
           }
          },
          "required": [
+          "auth",
           "backend",
           "capabilities",
           "mines",

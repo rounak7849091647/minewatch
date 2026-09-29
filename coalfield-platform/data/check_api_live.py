@@ -163,11 +163,29 @@ def routes_from_preview():
     return sorted(set(re.findall(r'f"\{B\}(/[^"]*)": A\.', src)))
 
 
+# Set once in main(). Every urlopen below goes through open_url, so the token
+# is attached in one place rather than at each of the five call sites -- four
+# of which are the panorama checks, and one of those is a traversal attempt
+# that has to carry the same identity as the request it is imitating.
+TOKEN = ""
+
+
+def open_url(url, timeout):
+    req = urllib.request.Request(url)
+    if TOKEN:
+        req.add_header("Authorization", f"Bearer {TOKEN}")
+    return urllib.request.urlopen(req, timeout=timeout)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--base", default="http://127.0.0.1:8000")
     ap.add_argument("--timeout", type=int, default=180)
+    ap.add_argument("--token", default="",
+                    help="bearer token, for a base that goes through the gateway")
     args = ap.parse_args()
+    global TOKEN
+    TOKEN = args.token
     base = args.base.rstrip("/") + "/api/v1"
 
     targets = [r + ARGS.get(r, "") for r in routes_from_preview()] + EXTRA
@@ -180,7 +198,7 @@ def main() -> int:
         url = base + t
         started = time.monotonic()
         try:
-            with urllib.request.urlopen(url, timeout=args.timeout) as r:
+            with open_url(url, timeout=args.timeout) as r:
                 body = json.loads(r.read())
         except urllib.error.HTTPError as e:
             timings.append((time.monotonic() - started, t))
@@ -220,20 +238,20 @@ def main() -> int:
     # fails to hand over is a viewer that opens onto a black box. Fetch one
     # for real, and prove a name that climbs out of the folder is refused.
     try:
-        with urllib.request.urlopen(base + "/streetview/panoramas.geojson",
-                                    timeout=args.timeout) as r:
+        with open_url(base + "/streetview/panoramas.geojson",
+                      timeout=args.timeout) as r:
             feats = json.loads(r.read()).get("features", [])
         if not feats:
             raise ValueError("catalogue is empty, so no picture could be fetched")
         url = base + "/streetview/image/" + feats[0]["properties"]["file"]
-        with urllib.request.urlopen(url, timeout=args.timeout) as r:
+        with open_url(url, timeout=args.timeout) as r:
             ctype = r.headers.get("Content-Type", "")
             head = r.read(3)
         if not ctype.startswith("image/") or head[:2] != b"\xff\xd8":
             raise ValueError(f"served {ctype!r}, starting {head!r} - not a JPEG")
         try:
-            urllib.request.urlopen(base + "/streetview/image/..%2F..%2Fdb%2F02_seed.sql",
-                                   timeout=args.timeout)
+            open_url(base + "/streetview/image/..%2F..%2Fdb%2F02_seed.sql",
+                     timeout=args.timeout)
             raise ValueError("a path climbing out of data/panoramas was served")
         except urllib.error.HTTPError as e:
             if e.code != 404:

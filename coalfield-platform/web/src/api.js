@@ -14,6 +14,8 @@
  * once.
  */
 
+import { token } from './auth'
+
 const BASE = '/api/v1'
 
 async function get(path, params) {
@@ -23,7 +25,18 @@ async function get(path, params) {
       if (v !== undefined && v !== null && v !== '') url.searchParams.set(k, v)
     })
   }
-  const res = await fetch(url)
+  // Every call carries the officer's token. /api/ is proxied to the gateway,
+  // which refuses anything without one -- and the API sets the token's
+  // jurisdiction claims on the database connection, so what comes back is
+  // already only what this officer may see. There is no client-side filtering
+  // left to forget.
+  const t = token()
+  const res = await fetch(url, t ? { headers: { Authorization: `Bearer ${t}` } } : undefined)
+  if (res.status === 401) {
+    // Distinguishable from a network failure on purpose: a blank map with
+    // "0 mines" is what an expired session used to look like.
+    throw new Error(`401 — your session has expired; sign in again (${url.pathname})`)
+  }
   if (!res.ok) throw new Error(`${res.status} ${res.statusText} — ${url.pathname}`)
   return res.json()
 }

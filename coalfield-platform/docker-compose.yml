@@ -54,6 +54,52 @@ services:
       retries: 30
       start_period: 60s
 
+  # Identity. Imports keycloak/realm-minewatch.json at start: the three
+  # officer roles, and the jurisdiction claims db/04_security.sql reads.
+  # start-dev is a development mode with no persistence; a production realm is
+  # provisioned separately, with no static passwords and MFA required.
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.0
+    container_name: coalwatch-keycloak
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: admin
+      KC_HTTP_ENABLED: "true"
+      KC_HOSTNAME_STRICT: "false"
+    volumes:
+      - ./keycloak:/opt/keycloak/data/import:ro
+    ports:
+      - "8081:8080"
+
+  # The gateway. Starts with an empty configuration: the realm's signing key
+  # only exists once Keycloak has imported the realm, so
+  # data/configure_gateway.py pushes the finished config afterwards -- the
+  # same shape as ./geoserver/init-geoserver.sh publishing layers.
+  kong:
+    image: kong:3.8
+    container_name: coalwatch-kong
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      KONG_DATABASE: "off"
+      KONG_PROXY_LISTEN: 0.0.0.0:8000
+      KONG_ADMIN_LISTEN: 0.0.0.0:8001
+      KONG_PROXY_ACCESS_LOG: /dev/stdout
+      KONG_ADMIN_ACCESS_LOG: /dev/stdout
+      KONG_PROXY_ERROR_LOG: /dev/stderr
+      KONG_ADMIN_ERROR_LOG: /dev/stderr
+    ports:
+      - "8002:8000"   # proxy: the way in, once the portal logs in
+      - "8003:8001"   # admin: configuration only, never exposed in production
+    healthcheck:
+      test: ["CMD", "kong", "health"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
+
   api:
     # Built from this directory, because the API reads data/ as well as api/.
     # See the header of api/Dockerfile.
@@ -65,7 +111,15 @@ services:
       postgis:
         condition: service_healthy
     environment:
-      DATABASE_URL: postgresql://coal:coal@postgis:5432/coalwatch
+      # minewatch_app, NOT the owner. Row-level security does not apply to a
+      # table's owner, so this one word is what makes db/04_security.sql real
+      # rather than documentation. Created by db/04_security.sql itself, which
+      # the Postgres entrypoint runs on first boot.
+      DATABASE_URL: postgresql://minewatch_app:app@postgis:5432/coalwatch
+      # What the token says (the browser logged in here) ...
+      OIDC_ISSUER: http://localhost:8081/realms/minewatch
+      # ... and where this container can actually fetch the signing keys.
+      OIDC_JWKS_URL: http://keycloak:8080/realms/minewatch/protocol/openid-connect/certs
     volumes:
       # Drone rasters are gitignored and far too large to bake in. Mounted
       # read-only; the image carries only their manifest.
@@ -85,6 +139,8 @@ services:
     container_name: coalwatch-web
     depends_on:
       api:
+        condition: service_healthy
+      kong:
         condition: service_healthy
     ports:
       - "5173:80"
