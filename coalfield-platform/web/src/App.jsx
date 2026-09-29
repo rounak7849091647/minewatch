@@ -1,6 +1,6 @@
 import { useEffect, useState, useCallback, useRef, useMemo } from 'react'
 
-import { claims, logout } from './auth'
+import { claims, logout, isAuthenticated } from './auth'
 import MapView, { IMAGERY, AVAILABLE_IMAGERY } from './MapView'
 import Legend from './Legend'
 import StreetView from './StreetView'
@@ -31,7 +31,15 @@ const ROLE_LABELS = {
 }
 
 function roleFromClaims(c) {
-  if (!c) return { key: 'none', label: 'Not signed in', districtId: null, sensitive: false }
+  // No token means the preview server, which has no identity at all and
+  // serves every district (its /health says "auth": "disabled", which is what
+  // let main.jsx mount this without a sign-in). Showing a restricted role here
+  // would hide layers the server is perfectly willing to send -- the UI would
+  // be inventing a limit that does not exist.
+  if (!c) {
+    return { key: 'preview', label: 'Preview — no sign-in',
+             user: '', districtId: null, sensitive: true }
+  }
   const key = Object.keys(ROLE_LABELS).find(
     (r) => (c.realm_access?.roles || []).includes(r)) || 'field_officer'
   const first = String(c.mw_districts || '').split(',').map(d => d.trim()).filter(Boolean)[0]
@@ -623,10 +631,15 @@ export default function App() {
               stays on screen. */}
           {!isPhone && (
             <div className="who">
-              <span className="role" title={`Signed in as ${role.user || 'unknown'}`}>
+              <span className="role" title={role.user ? `Signed in as ${role.user}` : role.label}>
                 {role.label}
               </span>
-              <button className="signout" onClick={logout}>Sign out</button>
+              {/* Nothing to sign out of when no token was ever issued; the
+                  button would bounce the preview user to a Keycloak that is
+                  not running. */}
+              {isAuthenticated() && (
+                <button className="signout" onClick={logout}>Sign out</button>
+              )}
             </div>
           )}
         </div>
@@ -637,8 +650,10 @@ export default function App() {
         <aside className={`sidebar ${navOpen ? 'open' : ''}`}>
           {isPhone && (
             <section>
-              <h3>Signed in as</h3>
-              <p className="who-line"><strong>{role.user || 'unknown'}</strong> — {role.label}</p>
+              <h3>{isAuthenticated() ? 'Signed in as' : 'Access'}</h3>
+              <p className="who-line">{role.user
+                ? <><strong>{role.user}</strong> — {role.label}</>
+                : <strong>{role.label}</strong>}</p>
               <p className="hint">
                 {role.districtId
                   ? `Jurisdiction: district ${role.districtId}. `
@@ -646,9 +661,13 @@ export default function App() {
                 {role.sensitive
                   ? 'Cleared for subsidence and eco-sensitive layers.'
                   : 'Subsidence and eco-sensitive layers are withheld.'}
-                {' '}This comes from your sign-in and is enforced by the server.
+                {' '}{isAuthenticated()
+                  ? 'This comes from your sign-in and is enforced by the server.'
+                  : 'The preview server has no sign-in and applies no limits.'}
               </p>
-              <button className="signout" onClick={logout}>Sign out</button>
+              {isAuthenticated() && (
+                <button className="signout" onClick={logout}>Sign out</button>
+              )}
             </section>
           )}
 

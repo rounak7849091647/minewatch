@@ -43,6 +43,27 @@ GeoServer WMS, so skipping it leaves the offline mode blank.
 | WFS capabilities | http://localhost:8080/geoserver/minewatch/wfs?service=WFS&version=2.0.0&request=GetCapabilities |
 | PostGIS | `localhost:5432` — `coal` / `coal` / `coalwatch` (the name docker-compose.yml and the GeoServer script use; CI's own service container calls it `minewatch`) |
 
+### Signing in
+
+The full stack requires a login. Keycloak issues the token, Kong verifies it at
+the gateway, and PostgreSQL row-level security enforces what it says, so what an
+officer sees is decided by the server and not by the browser.
+
+| Username | Password | Sees |
+|---|---|---|
+| `field.officer` | `field` | district 3 only, no subsidence or eco-sensitive layers |
+| `area.officer` | `area` | district 3, including sensitive layers |
+| `executive` | `exec` | every district, every layer |
+
+| Surface | URL |
+|---|---|
+| Keycloak | http://localhost:8081 (`admin` / `admin`) |
+| Gateway (Kong proxy) | http://localhost:8002 |
+
+The preview server has no identity at all: it reports `"auth": "disabled"` on
+`/api/v1/health`, and the portal then loads straight into the map with full
+scope instead of showing a sign-in screen nobody could pass.
+
 Frontend development with hot reload:
 
 ```bash
