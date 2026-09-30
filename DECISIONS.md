@@ -1,0 +1,164 @@
+# Decisions
+
+One entry per decision that shapes the platform. Newest first. A decision
+belongs here when reversing it would cost more than a day, or when someone
+joining would otherwise re-litigate it.
+
+---
+
+## D8 · Document binaries go through an interface; no broker, no search cluster, no model
+**30 Sep 2026 · architecture**
+
+`documents.document` carried `object_key` and `ocr_status` from the first
+schema and nothing read either. Both are now implemented, and three other
+items on the "not implemented" list were closed by deciding against them.
+
+- **Object storage is `api/objectstore.py`, and picks no vendor.** `file://`
+  and `s3://` backends behind `MINEWATCH_OBJECT_STORE`; `boto3` imported
+  lazily; `data/check_objectstore.py` fails on a vendor import, read from the
+  AST. The MinIO-versus-Apache-2.0 question (owner: architecture +
+  compliance) stays open and stays a one-line change.
+- **OCR is a seam with no engine.** Tesseract, PaddleOCR and the cloud APIs
+  differ on Telugu and Devanagari support, licensing, and whether page images
+  may leave the Department's network — none of it settled. With no engine
+  installed the runner refuses and pages stay visibly `ocr_required`, because
+  `api/extraction.py` reads royalty figures out of page text and a plausible
+  hallucinated tonnage is the worst failure available here.
+- **No Kafka.** Nothing produces a stream: `watch.py` measured 12 usable
+  optical scenes in 90 days over Talcher. A broker would be infrastructure for
+  a load that does not exist and one more thing to run in a Department data
+  centre.
+- **No OpenSearch.** `idx_page_fts` serves this corpus from Postgres. A second
+  engine means a second copy of the text and a reindex path that can silently
+  fall behind.
+- **No AI/ML service.** Argued against on the record in `detect_change.py` and
+  again from the measurement side in D7. Adding one would contradict a
+  documented decision, not fill a gap.
+
+**Revisit any of these with a reason.** None is blocked on code.
+
+## D7 · A detection is a reason to look, never a finding on its own
+**29 Sep 2026 · domain · measured**
+
+`data/calibrate.py` measured the NDVI threshold against the only control that
+needs no labelling — ground in the same scene carrying no mapped mine outline,
+through identical dates, normalisation and threshold.
+
+- Separation peaks across **−0.20 to −0.30**; −0.25 sits inside that band, so
+  the number now has a stated basis instead of appearing as a bare default.
+- **It is weak: 1.7× at Joda, 2.4× at Talcher.** Roughly 3% of mapped workings
+  trip the threshold against 1.2–1.5% of everything else.
+- Three of five AOIs could not be interpreted at all — Ramagundam's control is
+  saturated by irrigated cropping (13% off-working), Ib Valley's one mapped
+  polygon was dormant, Mangampet has no outlines. They are named and set
+  aside, because reporting their ratios as "the detector does not work" would
+  be a wrong conclusion drawn from a bad control.
+
+The synthetic validation in `detect_change.py` recovers planted pits almost
+perfectly and says nothing about any of this: generated pixels contain no
+cropping, no harvest, no haul roads and no monsoon.
+
+**What follows from it.** `data/monitor.py` writes a review queue and does not
+open cases; `detect_leases.py` will not phrase anything as a breach without a
+sanctioned boundary behind it. Both were already true; this is the measurement
+that justifies keeping them that way under pressure to automate further.
+
+**Open:** the control is biased one way — unmapped workings fall into it — so
+these are floors. A denser inventory, or any labelled ground, would tighten
+them. Re-run and update `fetch_sentinel.DEFAULT_THRESHOLD`'s note before
+changing the threshold.
+
+## D6 · Repository is private; the bid PDF is out of branch history
+**16 Sep 2026 · security**
+
+`Technical_Bid_DMG_GIS_FINAL.pdf` was committed in the first commit and deleted
+in a later one, which does not remove it from history. The repository was
+public, so the file was downloadable by anyone until this was found.
+
+- The repository is now **private**.
+- History was rewritten with `git-filter-repo` to drop the PDF from every
+  commit on `main` and `phase-0/stabilise`; both were force-pushed. Commit
+  hashes changed, so anyone holding a clone must re-clone.
+- **Still outstanding:** `refs/pull/1/head` on GitHub still points at the
+  pre-rewrite history, so the blob remains reachable to anyone who can read
+  this repository. Removing it needs a GitHub Support request.
+- Treat the bid as **potentially disclosed** for the period it was public.
+  That judgement belongs to whoever owns the commercial risk.
+
+**Settled 1 Oct 2026, before the first push of the rebuilt repository.** The
+open question — whether bid strategy documents belong in a code repository at
+all — is answered no. `gis/HANDOFF.md`, `gis/PROJECT_PLAN.md` and
+`gis/OPEN_SOURCE_DELIVERY_PLAN.md` are gitignored and have never entered
+history. They remain on disk and the documents that cite them say where they
+are held.
+
+Settling it before the first push rather than after is the whole point: a blob
+in history is permanent, and the cost of the earlier mistake was a
+`git-filter-repo` rewrite, a force-push, every commit hash changed, and a
+`refs/pull/1/head` that still cannot be cleaned without GitHub Support.
+
+`gis/AI_ML_STACK.md` is kept. It is a technical tool list rather than
+commercial strategy, and this decision does not name it.
+
+## D5 · A grade-band edge belongs to the lower band
+**15 Sep 2026 · domain**
+
+Adjacent notified bands share an edge (Barytes SG-4.0 is 4.00–4.20, SG-4.2+ is
+4.20–4.50). A value on the edge is in the band it does not exceed, which is the
+reading of "exceeding X but not exceeding Y" in the coal notifications.
+
+One implementation: `api/grades.py`, mirrored by an ordered SQL lookup and
+enforced by `check_api_parity.py`. Before this, four lookups gave three answers
+and real PostGIS flagged an honestly declared mine for royalty it did not owe.
+
+**Open:** confirm the convention for non-coal minerals against the notified
+schedules before any real royalty figure depends on it.
+
+## D4 · The delivery API is Java 21 + Spring Boot 3; FastAPI is the prototype
+**15 Sep 2026 · architecture · from bid §3.2**
+
+`contract/openapi.json` is the specification the Java services are built to:
+83 routes, 82 with a frozen response shape. A route moves to Java only when
+`contract.py check --base` and `check_api_live.py` pass against it, and moving
+back is a gateway weight change. Python remains only for the AI/ML service,
+which the bid allows.
+
+## D3 · The platform keeps the name MineWatch
+**16 Sep 2026 · product**
+
+No new name to introduce for the repository, the portal or the Keycloak realm.
+The current portal becomes the mine-monitoring module inside it. Revisit only
+if the Department asks for a departmental name.
+
+## D2 · Telangana tender first; the multi-state seam stays
+**16 Sep 2026 · scope**
+
+Build for this tender. Every record already carries a state, and the data
+covers three states, so adding states later needs tenancy and realm work but
+not a rebuild. Designing multi-tenancy now would exceed what the tender asks
+for, before the award is even announced.
+
+## D1 · The platform grows in this repository
+**16 Sep 2026 · structure**
+
+No separate platform repository. Services and the portal shell are added
+alongside `coalfield-platform/`, so history, CI and the check ladder stay in
+one place and nothing has to be migrated.
+
+---
+
+## Still open
+
+All seven remain open. Four have moved since they were written, and the
+"where it stands" column exists so none of them is decided on stale
+information — the commonest way a decision gets re-litigated here.
+
+| Decision | Needed by | Owner | Where it stands (30 Sep 2026) |
+|---|---|---|---|
+| Object store: MinIO (AGPL) or an Apache-2.0 alternative | SRS, T+30 | architecture + compliance | **No longer blocks any code.** `api/objectstore.py` speaks `file://` and the plain S3 API, so MinIO, Ceph RGW, Garage, R2 and S3 are all one config value; `boto3` is imported lazily and `data/check_objectstore.py` fails on a vendor import. Still a licensing decision, now with no deadline pressure from engineering. |
+| Propose GPU nodes (Tier 1) or ship Tier 0 only | SRS, T+30 — the window does not reopen | commercial | **Unchanged, and the evidence now points at Tier 0.** Nothing built needs a GPU: the detector is index differencing on CPU, and D8 records why no model is being added. |
+| Do mine operators file returns directly in the platform | SRS | Department | Unchanged. The platform has a write side now (`db/05_enforcement.sql`), so operator-facing writes are a scope question rather than an architecture one. |
+| Automated change detection: a UAT commitment or an enhancement | SRS | PM | **Now answerable with a number.** D7: separation on real ground is 1.7×–2.4×, measured. Committing it as a UAT criterion means committing to that, and `data/calibrate.py` re-measures it on demand. |
+| Band-edge convention for non-coal minerals (see D5) | before real royalty data | domain + Department | Unchanged, and still ahead of any real royalty figure. |
+| §16.4 evidence position on turnover and prior experience | **pre-award, blocking** | finance / BD | Unchanged. The only item here that blocks the bid rather than the build. |
+| Named owner of the model licence register | SRS | AI/ML + compliance | **May be moot.** D8 decided against an AI/ML service, so there is no model to license. Revisit only if that decision is reversed. |

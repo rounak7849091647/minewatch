@@ -1,0 +1,459 @@
+name: CI
+
+# WHY THIS EXISTS. api/main.py was written and maintained on a machine with no
+# PostgreSQL and no Docker, so for a long time nothing had executed it. The
+# checks below run in increasing order of cost and decreasing order of
+# forgiveness: the cheap static ones fail fast, and the last job starts a real
+# PostGIS, loads the real schema and seed, and serves the real API. That last
+# job is the only thing in this project that has ever run a query.
+
+# NOTE ON LOCATION. This file has to sit at the repository root. GitHub only
+# reads .github/workflows/ from the root of a repo; a copy nested inside a
+# subdirectory is ignored in silence -- it looks like CI and is not. The
+# project lives one level down, so `defaults.run.working-directory` puts every
+# shell step where the paths below expect to be.
+
+defaults:
+  run:
+    working-directory: coalfield-platform
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # ---------------------------------------------------------------- static
+  static:
+    name: Static checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install
+        run: pip install shapely sqlglot fastapi httpx "psycopg[binary]"
+
+      - name: Seed is internally consistent
+        # Geometry closure, self-intersection, and the reverse check: every
+        # planted violation must actually be present in the data. A detector
+        # that finds nothing because the data is empty passes a naive test.
+        run: python data/validate_seed.py
+
+      - name: Backends offer the same API
+        # Route parity in both directions, plus every table and column the SQL
+        # names checked against db/01_schema.sql. This caught a three-way
+        # route split the first time it ran.
+        run: python data/check_api_parity.py
+
+      - name: Every handler runs, every statement parses
+        # Drives all 71 routes with a stubbed database. Executes the real
+        # handler bodies and parses the SQL they actually build.
+        run: python data/check_api_runtime.py
+
+      - name: The API image contains what the API needs
+        # Replays api/Dockerfile's COPY lines into a temp directory and imports
+        # the API from inside it. The image used to ship 2 of 8 modules and
+        # could not start; everything above ran from a checkout and missed it.
+        run: python data/check_dockerfile.py
+
+      - name: The API refuses the right requests
+        # The decision table around token verification, with verification
+        # stubbed: no token on a data route is 401 and not an empty list, a
+        # token that fails to verify is 401 and not a fall-through to no
+        # claims, and the three claims are normalised to the exact strings
+        # the SQL policies compare against.
+        run: python data/check_identity.py
+
+      - name: The realm file is one Keycloak will start on
+        # Keycloak parses realm-minewatch.json into its own representation and
+        # refuses to start on any field it does not know. That failure used to
+        # surface four minutes into the Docker job, with every step after it
+        # skipped; this catches it in seconds, and also holds the demo users'
+        # claims to what check_gateway.py logs in with.
+        run: python data/check_gateway.py --static-only
+
+      - name: Routes and parameters match the frozen contract
+        # contract/openapi.json is the specification the platform's Spring
+        # Boot services are built to. A route or parameter that changes here
+        # without the contract being re-exported and reviewed is drift.
+        run: python data/contract.py check
+
+      - name: The lease importer refuses what it must
+        # An authoritative boundary is what every enforcement finding is
+        # measured against. A loader that accepted a reused lease number, an
+        # area in the wrong unit, or an unprojected file would put an
+        # indefensible line under a show-cause notice.
+        run: python data/check_lease_ingest.py
+
+      - name: The AOI plan and the KML reader
+        # The windows the detector looks through are derived from real mapped
+        # workings, and a Directorate export arrives as KML, not GeoJSON --
+        # PARIVESH's own SOP is written around Google Earth Pro. Both are now
+        # load-bearing inputs.
+        run: python data/aoi_plan.py --state Telangana --state Odisha --top 3 --out /tmp/aoi.json
+
+      - name: The boundary split is arithmetically right
+        # Checked against a hand-computed answer, with no network: running it
+        # over real imagery proves the pipeline runs, not that the hectares
+        # either side of the line are correct.
+        run: python data/check_lease_detection.py
+
+      - name: The case workflow holds, and the audit chain detects tampering
+        # An audit log nobody has tried to forge is a claim, not a control.
+        run: python data/check_cases.py
+
+      - name: Shell scripts are runnable
+        # Every .sh in this repository had CRLF line endings and no execute
+        # bit, so init-geoserver.sh -- documented as "not optional" -- died on
+        # `set -euo pipefail` with "invalid option name". It had never run
+        # anywhere. Nothing else here executes a shell script, so nothing else
+        # would notice it happening again.
+        run: |
+          fail=0
+          for f in $(git ls-files '*.sh'); do
+            if file "$f" | grep -qi crlf; then
+              echo "::error file=$f::has CRLF line endings; it will not run on Linux"
+              fail=1
+            fi
+            if [ ! -x "$f" ]; then
+              echo "::error file=$f::is not executable"
+              fail=1
+            fi
+            bash -n "$f" || fail=1
+          done
+          exit $fail
+
+      - name: Object keys cannot escape the store, and OCR cannot invent text
+        # An object_key arrives from the database, a URL or a form, and this
+        # is the only place a caller-supplied string becomes a filesystem
+        # path. The OCR half guards the other direction: with no engine
+        # installed, pages stay visibly unsearchable rather than getting an
+        # empty string that makes the search look complete.
+        run: python data/check_objectstore.py
+
+      - name: The calibration arithmetic is right
+        # data/calibrate.py is what answers "why this threshold" when an
+        # operator's counsel asks. Over real scenes it can only be shown to
+        # run; this pins the densities and the separation ratio to a raster
+        # with a known answer.
+        run: python data/check_calibration.py
+
+      - name: The case rules agree across both backends
+        # api/cases.py and db/05_enforcement.sql each enforce the workflow.
+        # Two copies of a rule is a rule that holds until one is edited alone
+        # -- which is what grade bands cost this project once already (D5).
+        run: python data/check_case_parity.py
+
+  # -------------------------------------------------------------- frontend
+  frontend:
+    name: Frontend build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: coalfield-platform/web/package-lock.json
+      - run: npm ci
+        working-directory: coalfield-platform/web
+      - run: npm run build
+        working-directory: coalfield-platform/web
+      - name: No stale build flags
+        # The serverless path is gone; a reference to it means something was
+        # reintroduced by hand.
+        run: |
+          if grep -rn "IS_STATIC\|VITE_STATIC_API\|scanClient" web/src/; then
+            echo "::error::static-build references are back in web/src"
+            exit 1
+          fi
+          echo "clean"
+
+  # ------------------------------------------------------------ the real DB
+  postgis:
+    name: Live API against PostGIS
+    runs-on: ubuntu-latest
+    needs: [static]
+
+    services:
+      postgis:
+        image: postgis/postgis:16-3.4
+        env:
+          POSTGRES_DB: minewatch
+          POSTGRES_USER: coal
+          POSTGRES_PASSWORD: coal
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U coal -d minewatch"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
+    env:
+      DATABASE_URL: postgresql://coal:coal@localhost:5432/minewatch
+      PGPASSWORD: coal
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install
+        run: pip install fastapi uvicorn "psycopg[binary]" shapely
+
+      - name: Load schema
+        run: psql -h localhost -U coal -d minewatch -v ON_ERROR_STOP=1 -q -f db/01_schema.sql
+
+      - name: Load seed
+        run: psql -h localhost -U coal -d minewatch -v ON_ERROR_STOP=1 -q -f db/02_seed.sql
+
+      - name: Load change detections
+        run: psql -h localhost -U coal -d minewatch -v ON_ERROR_STOP=1 -q -f db/03_change_detection.sql
+
+      - name: Load security policies
+        # Phase 1: row-level scope and an append-only audit log. Applied after
+        # the seed, because the policies bind to tables the seed fills.
+        run: psql -h localhost -U coal -d minewatch -v ON_ERROR_STOP=1 -q -f db/04_security.sql
+
+      - name: Load the enforcement schema
+        # The write side: cases, their event history, and the triggers that
+        # freeze evidence at open and refuse an illegal transition whatever
+        # the client is. Applied after the security policies, because the
+        # audit log it writes into is created there.
+        run: psql -h localhost -U coal -d minewatch -v ON_ERROR_STOP=1 -q -f db/05_enforcement.sql
+
+      - name: Jurisdiction is enforced by the database
+        # Proves an unscoped session reads nothing, a district-scoped one reads
+        # only its own districts and their children, sensitive layers need
+        # clearance, the app role cannot write, and the audit log refuses
+        # UPDATE and DELETE even from the owner.
+        run: python data/check_security.py --dsn "$DATABASE_URL"
+
+      - name: The views actually resolve
+        # Every view in the schema, selected from. A view can be created
+        # against columns that do not exist and only fail when queried.
+        run: |
+          set -e
+          psql -h localhost -U coal -d minewatch -Atc "
+            SELECT table_schema||'.'||table_name
+            FROM information_schema.views
+            WHERE table_schema NOT IN ('pg_catalog','information_schema')
+          " | while read -r v; do
+            n=$(psql -h localhost -U coal -d minewatch -Atc "SELECT count(*) FROM $v")
+            echo "  $v -> $n rows"
+          done
+
+      - name: Start the API
+        # As minewatch_app, not as the owner. Running the live checks as the
+        # owner would exercise every endpoint with row-level security
+        # bypassed -- 83 green endpoints proving nothing about the policies
+        # this job just loaded. OIDC_ISSUER is deliberately unset: there is
+        # no Keycloak here, so the API runs in its development mode with
+        # full scope, and /health says "auth": "disabled".
+        env:
+          DATABASE_URL: postgresql://minewatch_app:app@localhost:5432/minewatch
+        run: |
+          uvicorn main:app --app-dir api --host 127.0.0.1 --port 8000 \
+            --log-level warning > /tmp/api.log 2>&1 &
+          for i in $(seq 1 40); do
+            if curl -sf http://127.0.0.1:8000/api/v1/health > /dev/null; then
+              echo "up after ${i}s"; exit 0
+            fi
+            sleep 1
+          done
+          echo "::error::API did not come up"; cat /tmp/api.log; exit 1
+
+      - name: Every endpoint answers, against real data
+        run: python data/check_api_live.py --base http://127.0.0.1:8000
+
+      - name: Real responses have the frozen shapes
+        # The shapes were observed from the preview server. This is where the
+        # PostGIS backend first has to agree with them -- the same parity the
+        # Spring Boot services will be held to before the gateway hands them
+        # a route.
+        run: python data/contract.py check --base http://127.0.0.1:8000
+
+      - name: API log
+        if: always()
+        # Long enough to hold every traceback, not just the last one. At 50
+        # lines a single FastAPI stack fills the window and the other failures
+        # are invisible, which turns "five endpoints failed" into one
+        # diagnosable bug and four guesses.
+        run: tail -400 /tmp/api.log || true
+
+  # ------------------------------------------------------- the whole stack
+  stack:
+    name: Full stack in Docker (PostGIS, GeoServer, API, portal)
+    runs-on: ubuntu-latest
+    needs: [static, frontend]
+    timeout-minutes: 30
+    # WHY. The postgis job above runs the API from a checkout against a
+    # service container. Nothing had ever built the images, started
+    # docker-compose.yml, or run GeoServer -- which is what a deployment and
+    # the offline base map actually depend on. This job does exactly what the
+    # README tells a person to do, and fails where that person would.
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Build and start
+        run: docker compose up -d --build
+
+      - name: Database seeded and API healthy
+        # The Postgres entrypoint runs the seed on first boot. pg_isready can
+        # report ready over the local socket while that is still running, so
+        # wait on the API answering with real rows, not on container health.
+        #
+        # This used to read the count out of /api/v1/health. It cannot any
+        # more, and that is the change working as intended: health reports
+        # what the CALLER can see, and an unauthenticated probe sees
+        # nothing. So ask the database about the seed, and ask the API only
+        # whether it is answering at all.
+        run: |
+          for i in $(seq 1 90); do
+            n=$(docker compose exec -T postgis psql -U coal -d coalwatch -Atc "SELECT count(*) FROM mine_master.mine" 2>/dev/null || echo 0)
+            if [ "${n:-0}" -gt 0 ] && curl -sf http://localhost:8000/api/v1/health > /dev/null; then
+              echo "seeded with $n mines, API answering, after $((i*5))s"; exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::the database never seeded, or the API never answered"
+          docker compose ps; docker compose logs --tail 200 postgis api
+          exit 1
+
+      - name: The API enforces identity, and is not the table owner
+        # Two things invisible from a green endpoint: whether the API knows
+        # its issuer -- one that has lost OIDC_ISSUER serves every district
+        # to everyone and says "disabled" here -- and which database role it
+        # holds. Row-level security does not apply to a table's owner, so an
+        # owner connection makes every policy in 04_security.sql inert while
+        # all 83 endpoints stay green.
+        run: |
+          curl -sf http://localhost:8000/api/v1/health > /tmp/health.json
+          grep -q '"auth": *"keycloak"' /tmp/health.json || {
+            echo "::error::the API is not enforcing identity"; cat /tmp/health.json; exit 1; }
+          app=$(docker compose exec -T postgis psql -U coal -d coalwatch -Atc "SELECT count(*) FROM pg_roles WHERE rolname = 'minewatch_app'")
+          [ "${app:-0}" -eq 1 ] || { echo "::error::minewatch_app was never created"; exit 1; }
+          # WHICH ROLE, asked two ways, because the first version of this
+          # asked pg_stat_activity and got an empty answer: the API opens a
+          # connection per query and closes it, so sampling catches nothing
+          # and the check passed while inspecting nothing.
+          dsn=$(docker compose exec -T api printenv DATABASE_URL)
+          echo "the API connects with: $dsn"
+          case "$dsn" in
+            *minewatch_app*) ;;
+            *) echo "::error::the API is not configured for the unprivileged role: $dsn"; exit 1 ;;
+          esac
+          # And the proof that it is actually in force, which no amount of
+          # reading configuration gives you: the database holds every mine,
+          # and an unauthenticated /health -- same API, same query -- can see
+          # none of them. Connected as the owner, row-level security is
+          # bypassed and this reads the full count.
+          seeded=$(docker compose exec -T postgis psql -U coal -d coalwatch -Atc "SELECT count(*) FROM mine_master.mine")
+          visible=$(python -c 'import json,urllib.request; print(json.load(urllib.request.urlopen("http://localhost:8000/api/v1/health"))["mines"])')
+          echo "seeded: $seeded mines; visible to an unauthenticated caller: $visible"
+          [ "${seeded:-0}" -gt 0 ] || { echo "::error::nothing seeded, so this proves nothing"; exit 1; }
+          [ "${visible:-1}" -eq 0 ] || { echo "::error::an unauthenticated caller can see $visible of $seeded mines; the policies are not in force"; exit 1; }
+          echo "identity enforced, policies in force, unprivileged role in use"
+
+      - name: Keycloak imports the realm
+        run: |
+          for i in $(seq 1 60); do
+            if curl -sf http://localhost:8081/realms/minewatch > /dev/null; then
+              echo "realm up after $((i*3))s"; exit 0
+            fi
+            sleep 3
+          done
+          echo "::error::Keycloak never served the minewatch realm"
+          docker compose logs --tail 120 keycloak
+          exit 1
+
+      - name: Configure the gateway with the realm's key
+        run: python data/configure_gateway.py --keycloak http://localhost:8081 --kong-admin http://localhost:8003
+
+      - name: Login issues the right claims, and the gateway verifies them
+        run: python data/check_gateway.py --keycloak http://localhost:8081 --gateway http://localhost:8002
+
+      - name: Portal serves, and proxies the API
+        # Through nginx on :5173 -- the path a browser takes. A broken
+        # /api/ proxy blanks every layer while the API itself looks fine.
+        # Waits for nginx to listen first. Compose starts the web container
+        # only once the API is healthy, so the portal comes up after the step
+        # above has already passed; the first run of this job probed port
+        # 5173 in the same second nginx logged "start worker process" and
+        # failed on a refused connection, with the stack otherwise fine.
+        run: |
+          for i in $(seq 1 30); do
+            curl -sf -o /dev/null http://localhost:5173/ && break
+            sleep 2
+          done
+          curl -sf http://localhost:5173/ | grep -q '<div id="root">' \
+            || { echo "::error::portal did not serve index.html"; docker compose logs --tail 80 web; exit 1; }
+          curl -sf http://localhost:5173/api/v1/health | grep -q '"status"' \
+            || { echo "::error::portal's /api proxy did not reach the API"; docker compose logs --tail 80 web api; exit 1; }
+          # The portal's /api/ goes through the gateway now, so a data route
+          # without a token has to be refused. If this answers 200, nginx is
+          # proxying straight to the API again and the gateway is guarding a
+          # door beside an open window.
+          code=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:5173/api/v1/mines)
+          [ "$code" = "401" ] || {
+            echo "::error::the portal's proxy served /mines unauthenticated: HTTP $code"
+            docker compose logs --tail 80 web kong; exit 1; }
+          echo "portal and proxy ok; unauthenticated data refused at the gateway"
+
+      - name: GeoServer publishes the layers
+        # init-geoserver.sh creates the workspace, datastore, layers and
+        # styles, then verifies WFS GetCapabilities lists them.
+        run: GS=http://localhost:8080/geoserver ./geoserver/init-geoserver.sh
+
+      - name: WMS draws a map, not an error
+        # A WMS request that fails still answers 200, with an XML exception
+        # in place of the picture. The offline base map is exactly this call,
+        # so check the bytes are a PNG.
+        run: |
+          url="http://localhost:5173/geoserver/minewatch/wms?service=WMS&version=1.3.0&request=GetMap&layers=minewatch:mine_boundary&styles=&crs=EPSG:4326&bbox=16,77,23,87&width=512&height=512&format=image/png"
+          curl -sf -o /tmp/map.png "$url"
+          head -c 8 /tmp/map.png | od -An -tx1 | tr -d ' \n' | grep -q '^89504e470d0a1a0a' \
+            || { echo "::error::WMS returned something other than a PNG"; head -c 600 /tmp/map.png; exit 1; }
+          echo "WMS GetMap ok, $(stat -c%s /tmp/map.png) bytes"
+
+      - name: Every endpoint answers, through the portal's proxy
+        # As the Executive, whose token carries scope 'all', so the planted
+        # counts these assertions were written against are all in scope. What
+        # this proves is the whole path a browser takes: nginx, gateway, API,
+        # policies, PostGIS. A Field Officer would legitimately return fewer
+        # rows and fail assertions that are about the data rather than about
+        # jurisdiction; check_gateway.py makes the scoped comparison.
+        run: |
+          TOKEN=$(curl -s -X POST http://localhost:8081/realms/minewatch/protocol/openid-connect/token -d client_id=minewatch-portal -d grant_type=password -d username=executive -d password=exec | python -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
+          test -n "$TOKEN" || { echo "::error::could not get a token"; exit 1; }
+          python data/check_api_live.py --base http://localhost:5173 --token "$TOKEN"
+
+      - name: The PostGIS backend matches the frozen contract
+        # The one check that compares the two backends' RESPONSE SHAPES rather
+        # than their route lists. It needs a token: without one every route
+        # answers 401 and the contract reads as broken. Run for the first time
+        # on 30 Sep 2026, it found /health missing the two enforcement
+        # capability keys the preview server advertises.
+        run: |
+          TOKEN=$(curl -s -X POST http://localhost:8081/realms/minewatch/protocol/openid-connect/token -d client_id=minewatch-portal -d grant_type=password -d username=executive -d password=exec | python -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
+          test -n "$TOKEN" || { echo "::error::could not get a token"; exit 1; }
+          python data/contract.py check --base http://localhost:5173 --token "$TOKEN"
+
+      - name: Logs
+        if: always()
+        run: docker compose logs --tail 300

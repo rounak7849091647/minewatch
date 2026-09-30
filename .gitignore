@@ -1,0 +1,95 @@
+# ---------------------------------------------------------------- build output
+web/node_modules/
+coalfield-platform/web/node_modules/
+# The Dockerfile builds the frontend in its own stage, so the bundle is a
+# build artefact rather than source. Committing it means every rebuild shows
+# up as a diff of minified JavaScript nobody can review.
+coalfield-platform/web/dist/
+
+# ---------------------------------------------------------------------- python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# ------------------------------------------------------------------- imagery
+# Orthophotos are 30-220 MB each and GitHub REJECTS any single file over
+# 100 MB -- a push carrying one fails partway through and leaves you guessing.
+# They are also not source: `python data/fetch_ortho.py --fetch <n>` rebuilds
+# any of them from the manifest, and for a deployment they belong on object
+# storage (R2/S3) with the manifest pointing at the bucket URL.
+#
+# manifest.json and README.md are deliberately NOT ignored -- they are the
+# description of what should exist, which is the part worth versioning.
+coalfield-platform/data/imagery/*.tif
+coalfield-platform/data/imagery/*.tiff
+coalfield-platform/data/imagery/_thumbs/
+coalfield-platform/data/imagery/_search.json
+coalfield-platform/data/imagery/_contact_sheet.png
+coalfield-platform/data/imagery/_raw_*
+coalfield-platform/data/imagery/_partial_*
+
+# --------------------------------------------------------- enforcement record
+# Cases are what a deployment DID, not part of the demonstration data. They
+# carry an append-only audit chain, so committing one machine's file and
+# pulling another's would merge two chains into one that verifies as broken.
+# A real deployment keeps these in PostGIS (db/05_enforcement.sql), not here.
+coalfield-platform/data/enforcement_cases.json
+coalfield-platform/data/enforcement_cases_audit.json
+# The review queue is one deployment's backlog, rebuilt by data/monitor.py.
+coalfield-platform/data/review_queue.json
+# A lease register is a Directorate's own data. It does not belong in a code
+# repository, and committing one would also fix its vintage in git history
+# while the real register moves on.
+coalfield-platform/data/lease_register.json
+coalfield-platform/data/lease_findings.json
+
+# --------------------------------------------------------------------- secrets
+.env
+*.env
+!*.env.example
+coalfield-platform/web/.env
+
+# --------------------------------------------------- commercial, not code
+# Bid strategy. D6 left open whether these belong in a code repository and
+# this settles it: they do not. They stay on disk and are referenced by the
+# documents that need them, but they never enter git history — a blob that
+# gets in is permanent, and removing the last bid document that did took a
+# git-filter-repo rewrite and a force-push.
+#
+# gis/AI_ML_STACK.md is deliberately NOT here: it is a technical tool list,
+# not commercial strategy, and D6 does not name it.
+gis/HANDOFF.md
+gis/PROJECT_PLAN.md
+gis/OPEN_SOURCE_DELIVERY_PLAN.md
+
+# ------------------------------------------------- deck build intermediates
+# The finished decks in presentation-output/ are deliverables and are kept.
+# These two hold what was used to make them -- 150 intermediate screenshots
+# and a superseded candidate -- 25 MB of binaries that regenerate. A blob in
+# git history is permanent: removing the last one that got in took a
+# git-filter-repo rewrite and a force-push (DECISIONS.md D6).
+.codex-build/
+.codex-finalizer/
+
+# Empty scratch directories left by other tooling.
+.chart-data-*/
+untitled folder/
+
+# ----------------------------------------------------------------------- local
+*.log
+.DS_Store
+Thumbs.db
+scratch_oam.json
+
+# Static-export artefacts. `cloudflare/build.sh` regenerates both, and the zip
+# is a 3.5 MB binary that changes wholesale on every build — the worst possible
+# thing to keep in version control.
+coalfield-platform/cloudflare/dist/
+coalfield-platform/cloudflare/minewatch-dist.zip
+
+# Tender documentation. This is a commercial submission to a government
+# department — it is not source, and a public repository is not the place to
+# decide it belongs. Kept on disk, out of the repo. To publish it deliberately:
+#   git add -f gis/Technical_Bid_DMG_GIS_FINAL.pdf
+gis/Technical_Bid_DMG_GIS_FINAL.pdf

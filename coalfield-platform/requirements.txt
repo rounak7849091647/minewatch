@@ -1,0 +1,20 @@
+# The live server needs exactly one third-party package. Everything else the
+# platform does at runtime -- geometry, scoring, the OGC catalogue, the notice
+# composer -- is standard library.
+shapely>=2.0,<3
+
+# The archive watch is the one live thing the server does: /watch/status and
+# /watch/poll ask Earth Search and Planetary Computer what has been published
+# over each area since it last looked. It is NOT optional if you want the
+# radar half to answer -- without planetary-computer the Sentinel-1 feed
+# records "ModuleNotFoundError" against every area and the portal shows a
+# dash, which reads exactly like "no radar pass" rather than "not installed".
+pystac-client>=0.8
+planetary-computer>=1.0
+
+# Only needed to REGENERATE data (real imagery, DEM, OSM boundaries).
+# Not imported by the server, so a deployment that only serves what has
+# already been generated does not need them.
+#   rasterio>=1.3
+#   pyproj>=3.6
+#   numpy>=1.24

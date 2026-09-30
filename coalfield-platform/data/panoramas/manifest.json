@@ -1,0 +1,83 @@
+{
+ "panoramas": [
+  {
+   "file": "synthetic_cht-oc-0004.jpg",
+   "lat": 17.161952,
+   "lon": 79.311549,
+   "heading_deg": 264.4,
+   "captured": "2026-09-15",
+   "captured_by": "generate_panoramas.py",
+   "mine_id": 4,
+   "mine_code": "CHT/OC/0004",
+   "caption": "Pit edge beyond the sanctioned boundary, facing the excavation",
+   "source": "Procedurally drawn - not a photograph",
+   "synthetic": true
+  },
+  {
+   "file": "synthetic_tln-oc-0005.jpg",
+   "lat": 20.845824,
+   "lon": 85.167813,
+   "heading_deg": 232.8,
+   "captured": "2026-09-15",
+   "captured_by": "generate_panoramas.py",
+   "mine_id": 5,
+   "mine_code": "TLN/OC/0005",
+   "caption": "Pit edge beyond the sanctioned boundary, facing the excavation",
+   "source": "Procedurally drawn - not a photograph",
+   "synthetic": true
+  },
+  {
+   "file": "synthetic_bpm-oc-0031.jpg",
+   "lat": 18.582235,
+   "lon": 79.313162,
+   "heading_deg": 267.8,
+   "captured": "2026-09-15",
+   "captured_by": "generate_panoramas.py",
+   "mine_id": 31,
+   "mine_code": "BPM/OC/0031",
+   "caption": "Pit edge beyond the sanctioned boundary, facing the excavation",
+   "source": "Procedurally drawn - not a photograph",
+   "synthetic": true
+  },
+  {
+   "file": "synthetic_jde-oc-0060.jpg",
+   "lat": 17.12845,
+   "lon": 78.271142,
+   "heading_deg": 260.7,
+   "captured": "2026-09-15",
+   "captured_by": "generate_panoramas.py",
+   "mine_id": 60,
+   "mine_code": "JDE/OC/0060",
+   "caption": "Pit edge beyond the sanctioned boundary, facing the excavation",
+   "source": "Procedurally drawn - not a photograph",
+   "synthetic": true
+  },
+  {
+   "file": "synthetic_pcp-oc-0112.jpg",
+   "lat": 18.722386,
+   "lon": 82.619794,
+   "heading_deg": 267.8,
+   "captured": "2026-09-15",
+   "captured_by": "generate_panoramas.py",
+   "mine_id": 112,
+   "mine_code": "PCP/OC/0112",
+   "caption": "Pit edge beyond the sanctioned boundary, facing the excavation",
+   "source": "Procedurally drawn - not a photograph",
+   "synthetic": true
+  },
+  {
+   "file": "synthetic_cht-oc-0113.jpg",
+   "lat": 17.302471,
+   "lon": 78.190635,
+   "heading_deg": 282.7,
+   "captured": "2026-09-15",
+   "captured_by": "generate_panoramas.py",
+   "mine_id": 113,
+   "mine_code": "CHT/OC/0113",
+   "caption": "Pit edge beyond the sanctioned boundary, facing the excavation",
+   "source": "Procedurally drawn - not a photograph",
+   "synthetic": true
+  }
+ ],
+ "about": "Equirectangular 360 panoramas pinned on the map. Rows with synthetic=true are drawn by generate_panoramas.py; field photographs are added by ingest_panoramas.py."
+}

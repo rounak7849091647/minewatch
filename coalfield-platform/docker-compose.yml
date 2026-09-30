@@ -1,0 +1,160 @@
+# CoalWatch — Coalfield Monitoring & Decision Support Platform
+#
+#   postgis    PostgreSQL 16 + PostGIS 3.4  — mine master, spatial, revenue
+#   geoserver  GeoServer 2.25               — OGC WMS/WFS publication
+#   api        FastAPI                      — REST layer
+#   web        React 18 + OpenLayers 9      — the portal
+#
+# Bring up:  docker compose up -d --build
+# Publish:   ./geoserver/init-geoserver.sh
+# Tear down: docker compose down -v      (-v also drops the seeded database)
+#
+# Credentials here are PROTOTYPE values and are in the repository. Change every
+# one of them before this is reachable from anything but localhost.
+
+services:
+  postgis:
+    image: postgis/postgis:16-3.4
+    container_name: coalwatch-postgis
+    environment:
+      POSTGRES_DB: coalwatch
+      POSTGRES_USER: coal
+      POSTGRES_PASSWORD: coal
+    ports:
+      - "5432:5432"
+    volumes:
+      # Applied in filename order on first boot: schema, then seed.
+      - ./db:/docker-entrypoint-initdb.d:ro
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U coal -d coalwatch"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  geoserver:
+    image: docker.osgeo.org/geoserver:2.25.2
+    container_name: coalwatch-geoserver
+    depends_on:
+      postgis:
+        condition: service_healthy
+    environment:
+      GEOSERVER_ADMIN_USER: admin
+      GEOSERVER_ADMIN_PASSWORD: geoserver
+      SKIP_DEMO_DATA: "true"
+      CORS_ENABLED: "true"
+    ports:
+      - "8080:8080"
+    volumes:
+      - geoserver_data:/opt/geoserver_data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8080/geoserver/web/ || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 60s
+
+  # Identity. Imports keycloak/realm-minewatch.json at start: the three
+  # officer roles, and the jurisdiction claims db/04_security.sql reads.
+  # start-dev is a development mode with no persistence; a production realm is
+  # provisioned separately, with no static passwords and MFA required.
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.0
+    container_name: coalwatch-keycloak
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: admin
+      KC_HTTP_ENABLED: "true"
+      KC_HOSTNAME_STRICT: "false"
+    volumes:
+      - ./keycloak:/opt/keycloak/data/import:ro
+    ports:
+      - "8081:8080"
+
+  # The gateway. Starts with an empty configuration: the realm's signing key
+  # only exists once Keycloak has imported the realm, so
+  # data/configure_gateway.py pushes the finished config afterwards -- the
+  # same shape as ./geoserver/init-geoserver.sh publishing layers.
+  kong:
+    image: kong:3.8
+    container_name: coalwatch-kong
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      KONG_DATABASE: "off"
+      KONG_PROXY_LISTEN: 0.0.0.0:8000
+      KONG_ADMIN_LISTEN: 0.0.0.0:8001
+      KONG_PROXY_ACCESS_LOG: /dev/stdout
+      KONG_ADMIN_ACCESS_LOG: /dev/stdout
+      KONG_PROXY_ERROR_LOG: /dev/stderr
+      KONG_ADMIN_ERROR_LOG: /dev/stderr
+    ports:
+      - "8002:8000"   # proxy: the way in, once the portal logs in
+      - "8003:8001"   # admin: configuration only, never exposed in production
+    healthcheck:
+      test: ["CMD", "kong", "health"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
+
+  api:
+    # Built from this directory, because the API reads data/ as well as api/.
+    # See the header of api/Dockerfile.
+    build:
+      context: .
+      dockerfile: api/Dockerfile
+    container_name: coalwatch-api
+    depends_on:
+      postgis:
+        condition: service_healthy
+    environment:
+      # minewatch_app, NOT the owner. Row-level security does not apply to a
+      # table's owner, so this one word is what makes db/04_security.sql real
+      # rather than documentation. Created by db/04_security.sql itself, which
+      # the Postgres entrypoint runs on first boot.
+      DATABASE_URL: postgresql://minewatch_app:app@postgis:5432/coalwatch
+      # What the token says (the browser logged in here) ...
+      OIDC_ISSUER: http://localhost:8081/realms/minewatch
+      # ... and where this container can actually fetch the signing keys.
+      OIDC_JWKS_URL: http://keycloak:8080/realms/minewatch/protocol/openid-connect/certs
+      # Document binaries. The filesystem backend needs nothing to run, which
+      # is why it is the default here; the vendor question (MinIO's AGPL
+      # versus an Apache-2.0 alternative) stays open and stays a one-line
+      # change, because api/objectstore.py also speaks the plain S3 API:
+      #   MINEWATCH_OBJECT_STORE: s3://bucket?endpoint=http://minio:9000
+      MINEWATCH_OBJECT_STORE: file:///app/objects
+    volumes:
+      # Drone rasters are gitignored and far too large to bake in. Mounted
+      # read-only; the image carries only their manifest.
+      - ./data/imagery:/app/data/imagery:ro
+      # Document bytes. A named volume rather than a bind mount: these are
+      # records, and they should not vanish with a checkout.
+      - objects:/app/objects
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8000/api/v1/health').status==200 else 1)\""]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
+
+  web:
+    build:
+      context: ./web
+    container_name: coalwatch-web
+    depends_on:
+      api:
+        condition: service_healthy
+      kong:
+        condition: service_healthy
+    ports:
+      - "5173:80"
+
+volumes:
+  pgdata:
+  geoserver_data:
+  objects:

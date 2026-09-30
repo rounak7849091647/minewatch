@@ -1,0 +1,73 @@
+# DMG Telangana Web-GIS — Prototype stack
+#
+# Every component here is on the delivery stack named in the bid (§3.2), so
+# what the Committee sees is the actual baseline, not a mock-up (§15.3).
+#
+#   postgis    PostgreSQL 16 + PostGIS 3.4  — lease master, spatial, revenue
+#   geoserver  GeoServer                    — OGC WMS/WFS publication
+#   api        FastAPI                      — REST layer (see api/main.py note)
+#   web        React 18 + OpenLayers 9      — the portal
+#
+# Bring up:  docker compose up -d --build
+# Tear down: docker compose down -v      (-v also drops the seeded database)
+
+services:
+  postgis:
+    image: postgis/postgis:16-3.4
+    container_name: dmg-postgis
+    environment:
+      POSTGRES_DB: dmg_gis
+      POSTGRES_USER: dmg
+      POSTGRES_PASSWORD: dmg
+    ports:
+      - "5432:5432"
+    volumes:
+      # Applied in filename order on first boot: schema, then seed.
+      - ./db:/docker-entrypoint-initdb.d:ro
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dmg -d dmg_gis"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  geoserver:
+    image: docker.osgeo.org/geoserver:2.25.2
+    container_name: dmg-geoserver
+    depends_on:
+      postgis:
+        condition: service_healthy
+    environment:
+      # Prototype credentials only. Never carry these past the demo.
+      GEOSERVER_ADMIN_USER: admin
+      GEOSERVER_ADMIN_PASSWORD: geoserver
+      SKIP_DEMO_DATA: "true"
+      CORS_ENABLED: "true"
+    ports:
+      - "8080:8080"
+    volumes:
+      - geoserver_data:/opt/geoserver_data
+
+  api:
+    build: ./api
+    container_name: dmg-api
+    depends_on:
+      postgis:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://dmg:dmg@postgis:5432/dmg_gis
+    ports:
+      - "8000:8000"
+
+  web:
+    build:
+      context: ./web
+    container_name: dmg-web
+    depends_on:
+      - api
+    ports:
+      - "5173:80"
+
+volumes:
+  pgdata:
+  geoserver_data:

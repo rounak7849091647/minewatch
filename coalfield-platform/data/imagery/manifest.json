@@ -1,0 +1,100 @@
+{
+ "rasters": [
+  {
+   "file": "ramechap_survey_cog.tif",
+   "label": "Ramechhap, Nepal — 1.2 cm drone",
+   "resolution_m": 0.0119,
+   "pixel_size_mercator_m": 0.0134,
+   "resolution_claimed_m": 0.011849999999993178,
+   "resolution_source_m": 0.0119,
+   "acquired": "2017-01-12",
+   "source": "OpenAerialMap — WeRobotics",
+   "attribution": "WeRobotics via OpenAerialMap (CC-BY 4.0)",
+   "licence": "CC-BY 4.0",
+   "crs": "EPSG:3857",
+   "bbox": [
+    86.07063638598073,
+    27.406661203917807,
+    86.072460837175,
+    27.40831959857293
+   ],
+   "bands": 4,
+   "compression": "webp",
+   "overviews": [
+    2,
+    4,
+    8,
+    16,
+    32
+   ],
+   "mining_features_within_2km": 0,
+   "oam_url": "https://oin-hotosm-temp.s3.amazonaws.com/5a00bf4231eff4000c380579/0/73b99b58-951e-4c9a-832e-79ad8864e17e.tif",
+   "note": "Not a mining site and not in India. Kept as the finest imagery in the set, to show what the map does at 1 cm."
+  },
+  {
+   "file": "karenkapura_rajasthan_cog.tif",
+   "label": "Karenkapura, Rajasthan — 2.5 cm drone",
+   "resolution_m": 0.0251,
+   "pixel_size_mercator_m": 0.028,
+   "resolution_claimed_m": 0.025008000000003684,
+   "resolution_source_m": 0.025,
+   "acquired": "2024-06-07",
+   "source": "OpenAerialMap — WELL Labs - IFMR",
+   "attribution": "WELL Labs - IFMR via OpenAerialMap (CC-BY 4.0)",
+   "licence": "CC-BY 4.0",
+   "crs": "EPSG:3857",
+   "bbox": [
+    77.25642203204225,
+    26.56936519720385,
+    77.2671252380933,
+    26.579223529591687
+   ],
+   "bands": 4,
+   "compression": "webp",
+   "overviews": [
+    2,
+    4,
+    8,
+    16,
+    32,
+    64,
+    128
+   ],
+   "mining_features_within_2km": 0,
+   "oam_url": "https://oin-hotosm-temp.s3.us-east-1.amazonaws.com/6698e6951684770001c33a70/0/6698e6951684770001c33a71.tif",
+   "note": "Karauli/Dholpur red-sandstone belt. Worked rock faces, a flooded pit and haul tracks are visible in the imagery, but OpenStreetMap records NO mining feature within 2 km, so the workings are unverified against any register — read it as terrain, not a confirmed lease.",
+   "mining_visible_but_untagged": true
+  },
+  {
+   "file": "sadanand_cog.tif",
+   "label": "Sadanand quarry, Andhra Pradesh — 10.4 cm drone",
+   "resolution_m": 0.1035,
+   "pixel_size_mercator_m": 0.109,
+   "resolution_claimed_m": 0.10319000000000332,
+   "resolution_source_m": 0.1032,
+   "acquired": "2025-06-21",
+   "source": "OpenAerialMap — hareesh",
+   "attribution": "hareesh via OpenAerialMap (CC-BY 4.0)",
+   "licence": "CC-BY 4.0",
+   "crs": "EPSG:3857",
+   "bbox": [
+    83.54484991392584,
+    18.247592391413605,
+    83.5551480085777,
+    18.261165692774004
+   ],
+   "bands": 4,
+   "compression": "webp",
+   "overviews": [
+    2,
+    4,
+    8,
+    16,
+    32
+   ],
+   "mining_features_within_2km": 3,
+   "oam_url": "https://oin-hotosm-temp.s3.us-east-1.amazonaws.com/685624e7e319ef725277456f/0/685624e7e319ef7252774570.tif",
+   "note": "Quarry 321 m from scene centre, inside the footprint. Confirmed against OpenStreetMap."
+  }
+ ]
+}
