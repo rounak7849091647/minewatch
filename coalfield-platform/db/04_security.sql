@@ -31,13 +31,28 @@
 -- The application role. Reads everything it is entitled to; writes only
 -- the audit log. No UPDATE or DELETE anywhere, on any table.
 --
--- The password here is a prototype value, like coal/coal elsewhere in this
--- repository. Production injects it at deploy; it is never committed.
+-- THE ROLE IS CREATED ELSEWHERE, deliberately. This file used to run
+-- `CREATE ROLE minewatch_app LOGIN PASSWORD 'app'`, with a comment saying
+-- production injected the password at deploy — which was not true of
+-- anything, because the literal was right there and went into git with
+-- everything else.
+--
+-- `db/00_app_role.sh` creates it instead, reading MINEWATCH_APP_PASSWORD from
+-- the environment, and runs first because initdb.d applies files in filename
+-- order. A .sql file in that directory cannot read the environment at all, so
+-- a password here is a password in the repository.
+--
+-- This block now only checks. Failing here is the right outcome: granting
+-- read access across seven schemas to a role whose password nobody chose is
+-- the mistake worth stopping.
 -- ---------------------------------------------------------------------
 DO $$
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'minewatch_app') THEN
-        CREATE ROLE minewatch_app LOGIN PASSWORD 'app';
+        RAISE EXCEPTION
+            'role minewatch_app does not exist. db/00_app_role.sh creates it '
+            'from MINEWATCH_APP_PASSWORD and must run before this file; '
+            'applying the schema by hand needs it run by hand too.';
     END IF;
 END
 $$;

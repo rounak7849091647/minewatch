@@ -26,6 +26,7 @@ of this ladder has.
 """
 
 import argparse
+import os
 import sys
 from urllib.parse import urlsplit, urlunsplit
 
@@ -48,8 +49,17 @@ def check(name, ok, detail=""):
         failures.append(name)
 
 
-def app_dsn(owner_dsn, user="minewatch_app", password="app"):
-    """The same database, as the least-privileged application role."""
+def app_dsn(owner_dsn, user=None, password=None):
+    """
+    The same database, as the least-privileged application role.
+
+    The credentials come from the environment, with the prototype values as
+    the fallback. They used to be defaults in this signature, which meant the
+    check that proves the security model works could only run against a
+    deployment still using the password everybody knows.
+    """
+    user = user or os.environ.get("MINEWATCH_APP_USER", "minewatch_app")
+    password = password or os.environ.get("MINEWATCH_APP_PASSWORD", "app")
     p = urlsplit(owner_dsn)
     host = p.hostname or "localhost"
     port = f":{p.port}" if p.port else ""
