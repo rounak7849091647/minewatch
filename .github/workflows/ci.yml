@@ -358,6 +358,15 @@ jobs:
         with:
           python-version: "3.11"
 
+      - name: Install
+        # This job installed nothing for a long time, because everything it
+        # ran was standard library or a shell command. `contract.py check
+        # --base` is not: it compares the FROZEN routes against the live ones
+        # by importing api/main.py, so it needs what the API imports even
+        # though the API it is checking runs in a container. The first run of
+        # that step failed here with ModuleNotFoundError: psycopg.
+        run: pip install fastapi uvicorn "psycopg[binary]" shapely
+
       - name: Build and start
         run: docker compose up -d --build
 
