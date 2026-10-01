@@ -40,7 +40,17 @@ jobs:
           cache: pip
 
       - name: Install
-        run: pip install shapely sqlglot fastapi httpx "psycopg[binary]"
+        # numpy, rasterio and pyproj are for the two checks that verify the
+        # DETECTOR rather than the API: check_lease_detection.py pins the
+        # boundary split against a hand-computed answer, and
+        # check_calibration.py pins the separation arithmetic. Both build
+        # their rasters in-process and reach no network, but they cannot do
+        # it without the raster stack -- and a check that skipped itself
+        # when an import failed would pass vacuously, which is the one thing
+        # this ladder is built not to do.
+        run: >
+          pip install shapely sqlglot fastapi httpx "psycopg[binary]"
+          numpy rasterio pyproj
 
       - name: Seed is internally consistent
         # Geometry closure, self-intersection, and the reverse check: every
