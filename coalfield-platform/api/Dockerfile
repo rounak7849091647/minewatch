@@ -35,7 +35,7 @@ COPY api/*.py api/
 # they are mounted by docker-compose.yml rather than baked into the image.
 COPY data/watch.py data/watch_state.json data/real_change.json \
      data/real_sites.json data/terrain_relief.json \
-     data/imported_boundaries.json data/
+     data/imported_boundaries.json data/calibration.json data/
 COPY data/panoramas/ data/panoramas/
 COPY data/imagery/manifest.json data/imagery/
 

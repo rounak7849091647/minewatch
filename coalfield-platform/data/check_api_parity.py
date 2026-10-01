@@ -32,6 +32,10 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 API = ROOT / "api" / "main.py"
 PREVIEW = ROOT / "data" / "preview_server.py"
 SCHEMA = ROOT / "db" / "01_schema.sql"
+# The enforcement tables arrived with the write side and live in their own
+# file, applied after 04_security.sql. Reading only 01 would report every
+# one of them as a table the API invents.
+SCHEMA_EXTRA = (ROOT / "db" / "05_enforcement.sql",)
 
 failures: list[str] = []
 
@@ -90,25 +94,47 @@ def schema_objects(sql: str):
 # Routes
 # --------------------------------------------------------------------------
 def api_routes(src: str) -> set[str]:
+    """
+    "METHOD /path" rather than just the path. Writes arrived on both backends
+    at once and a set of bare paths would call a GET on one and a POST on the
+    other a match -- which is precisely the drift this file exists to catch.
+    """
     out = set()
-    for m in re.finditer(r'@app\.get\("([^"]+)"', src):
-        out.add(normalise(m.group(1)))
+    for m in re.finditer(r'@app\.(get|post)\("([^"]+)"', src):
+        out.add(f"{m.group(1).upper()} {normalise(m.group(2))}")
     return out
+
+
+def _unregex(pat: str) -> str:
+    """
+    Any capturing group is a path parameter. Deliberately generic: the earlier
+    per-pattern list stopped matching the moment a route used a character
+    class it did not know, and a pattern that stops matching makes every check
+    below vacuous.
+    """
+    return re.sub(r"\([^)]*\)", "{id}", pat).replace("\\.", ".")
 
 
 def preview_routes(src: str) -> set[str]:
     out = set()
-    for m in re.finditer(r'f"\{B\}(/[^"]*)": A\.', src):
-        out.add(normalise("/api/v1" + m.group(1)))
-    # the regex-dispatched ones
-    for m in re.finditer(r'rf"\{B\}(/[^"]+)", p\)', src):
-        pat = m.group(1)
-        pat = re.sub(r"\(\\d\+\)", "{id}", pat)
-        pat = re.sub(r"\(\[\\w-\]\+\)", "{id}", pat)
-        pat = re.sub(r"\(\[\\w\.\-\]\+\)", "{id}", pat)
-        pat = re.sub(r"\(\\w\+\)", "{id}", pat)
-        pat = pat.replace("\\.", ".")
-        out.add(normalise("/api/v1" + pat))
+    # GET: the dispatch table, then the regex-matched ones in route().
+    # Any dotted dispatch target, not a list of the ones that existed when
+    # this was written: naming them individually is how /storage/status came
+    # to be invisible here the day it was added.
+    for m in re.finditer(r'f"\{B\}(/[^"]*)": [A-Za-z_][\w.]*\.', src):
+        out.add(f"GET {normalise('/api/v1' + m.group(1))}")
+
+    body = src.split("def do_POST", 1)
+    get_src, post_src = body[0], (body[1] if len(body) > 1 else "")
+
+    for m in re.finditer(r'rf"\{B\}(/[^"]+)", p\)', get_src):
+        out.add(f"GET {normalise('/api/v1' + _unregex(m.group(1)))}")
+
+    # POST: an equality test or a regex, inside do_POST only.
+    for m in re.finditer(r'p == f"\{B\}(/[^"]*)"', post_src):
+        out.add(f"POST {normalise('/api/v1' + m.group(1))}")
+    for m in re.finditer(r'rf"\{B\}(/[^"]+)", p\)', post_src):
+        out.add(f"POST {normalise('/api/v1' + _unregex(m.group(1)))}")
     return out
 
 
@@ -121,7 +147,9 @@ def normalise(path: str) -> str:
 def main() -> int:
     api_src = API.read_text(encoding="utf-8")
     prev_src = PREVIEW.read_text(encoding="utf-8")
-    schema_sql = SCHEMA.read_text(encoding="utf-8")
+    schema_sql = "\n".join([SCHEMA.read_text(encoding="utf-8")]
+                          + [p.read_text(encoding="utf-8")
+                             for p in SCHEMA_EXTRA if p.exists()])
     tables, views = schema_objects(schema_sql)
 
     print("MineWatch — static checks on the PostGIS API\n")
@@ -158,7 +186,15 @@ def main() -> int:
 
     # ---- 2. every table referenced exists --------------------------------
     known = set(tables) | set(views)
-    refs = set(re.findall(r"(?:FROM|JOIN|INTO|UPDATE)\s+(\w+\.\w+)", api_src))
+    # `(?!\s*\()` keeps set-returning functions out of the table list. A
+    # SELECT ... FROM enforcement.verify_audit_chain() reads exactly like a
+    # table reference, and reporting it as a table that does not exist would
+    # be a permanent false failure with no fix but deleting the check.
+    # The `\b` is load-bearing. Without it the engine satisfies the lookahead
+    # by giving back a character, so `enforcement.case` matches as
+    # `enforcement.cas` and is reported as a table that does not exist.
+    refs = set(re.findall(r"(?:FROM|JOIN|INTO|UPDATE)\s+(\w+\.\w+)\b(?!\s*\()",
+                          api_src))
     unknown = sorted(r for r in refs if r not in known)
     check(f"table references were found ({len(refs)} distinct)",
           len(refs) > 20,

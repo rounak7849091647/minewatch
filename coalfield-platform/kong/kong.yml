@@ -1,0 +1,75 @@
+# Kong (OSS), DB-less. This file is the whole gateway configuration.
+#
+# WHAT THE GATEWAY IS FOR HERE
+#   * one entrance to the API, so identity is checked before a request
+#     reaches a service, and again inside it;
+#   * per-route upstreams, so phase 2 can move a route from FastAPI to a
+#     Spring Boot service by changing a weight rather than redeploying;
+#   * the API transaction log the bid requires, written where every request
+#     passes rather than inside one service.
+#
+# THE RSA KEY IS NOT COMMITTED. Keycloak generates the realm's signing key
+# when it imports the realm, so the jwt credential below is filled in at
+# deploy time by data/configure_gateway.py, which reads the realm's public
+# key and pushes the finished configuration to Kong's admin API. That is also
+# why this file is a template: a committed public key would be stale the
+# moment the realm is reimported or the key is rotated.
+#
+# THERE IS NO ANONYMOUS FALLBACK, AND THAT IS THE POINT. An earlier version
+# gave the jwt plugin an `anonymous` consumer so unauthenticated requests
+# would still be served while the portal has no login. Kong falls back to
+# that consumer whenever authentication FAILS -- not only when credentials
+# are absent -- so a forged token was served too, and CI caught it: 200 where
+# the check demanded 401. An `anonymous` fallback on an auth plugin does not
+# mean "allow requests without a token"; it means "never refuse anyone".
+#
+# Nothing is lost by refusing. The demonstration reaches the API through
+# nginx on :5173, not through the gateway on :8002, so the gateway's job
+# today is to be provably real before phase 2 routes anything through it.
+_format_version: "3.0"
+
+consumers:
+  # The issuer. Its `key` must equal the token's `iss` claim, which is how
+  # the jwt plugin finds the right public key for an incoming token.
+  - username: keycloak
+    id: 1b1d4a0e-0000-4000-a000-000000000002
+    jwt_secrets:
+      - key: "__ISSUER__"
+        algorithm: RS256
+        rsa_public_key: |
+__PUBLIC_KEY__
+
+services:
+  - name: minewatch-api
+    url: http://api:8000
+    routes:
+      # Health is a liveness probe, not data. The portal's nginx, the CI
+      # stack job and anything watching this deployment call it before there
+      # is a token to call it with, and it carries no rows: the API answers
+      # it with no claims, so the policies show it nothing. Kong matches the
+      # longer prefix first, so this route wins over /api/v1 below.
+      - name: api-health
+        paths:
+          - /api/v1/health
+        strip_path: false
+
+      - name: api-v1
+        paths:
+          - /api/v1
+        strip_path: false
+        # ON THE ROUTE, NOT THE SERVICE. A service-level plugin applies to
+        # every route the service has, which would put it back on health --
+        # and that is exactly what refused the portal's own probe the first
+        # time this was wired up.
+        plugins:
+          - name: jwt
+            config:
+              key_claim_name: iss
+              claims_to_verify:
+                - exp
+    plugins:
+      # The API transaction log: one line per request, with the consumer the
+      # gateway resolved, at the only point every request passes through.
+      - name: file-log
+        config:
+          path: /dev/stdout

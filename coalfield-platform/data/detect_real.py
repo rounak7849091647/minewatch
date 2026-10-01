@@ -24,6 +24,7 @@ thing this project could do.
 
 import argparse
 import json
+import pathlib
 import sys
 import time
 from datetime import date
@@ -88,10 +89,9 @@ def windows(years_back: int):
 
 def run_aoi(key: str, cfg: dict, early_w: str, late_w: str) -> dict:
     import numpy as np
-    from shapely.geometry import box, mapping
-    from shapely.ops import unary_union, transform as shp_transform
-    from rasterio.transform import xy
-    import pyproj
+    from shapely.geometry import mapping
+
+    import vectorise as vec
 
     t0 = time.time()
     d = fs.ndvi_difference(cfg["bbox"], early_w, late_w)
@@ -99,50 +99,10 @@ def run_aoi(key: str, cfg: dict, early_w: str, late_w: str) -> dict:
     mask = np.isfinite(corrected) & (corrected < fs.summarise(d)["threshold"])
     changed = int(mask.sum())
 
-    polys = []
+    geom_ll, patches, dropped = (None, [], [])
     if changed:
-        # Run-length along each row, exactly as detect_change.py does: one
-        # box per RUN of changed pixels rather than per pixel. At 10 m a
-        # square kilometre is ten thousand pixels and unioning them one at a
-        # time is minutes of work for the same answer.
-        tr = d["transform"]
-        rows, cols = mask.shape
-        for r in range(rows):
-            row = mask[r]
-            if not row.any():
-                continue
-            c = 0
-            while c < cols:
-                if not row[c]:
-                    c += 1
-                    continue
-                c0 = c
-                while c < cols and row[c]:
-                    c += 1
-                x0, y0 = xy(tr, r, c0, offset="ul")
-                x1, y1 = xy(tr, r + 1, c, offset="ul")
-                polys.append(box(min(x0, x1), min(y0, y1),
-                                 max(x0, x1), max(y0, y1)))
-
-    geom_ll = None
-    patches = []
-    if polys:
-        merged = unary_union(polys)
-        to_ll = pyproj.Transformer.from_crs(d["crs"], "EPSG:4326",
-                                            always_xy=True).transform
-        merged_ll = shp_transform(to_ll, merged)
-        # Drop speckle. Below half a hectare at 10 m is fifty pixels, which is
-        # as easily a misregistration edge or a harvested field as a pit.
-        parts = ([merged_ll] if merged_ll.geom_type == "Polygon"
-                 else list(merged_ll.geoms))
-        keep = []
-        for p in parts:
-            ha = _area_ha(p)
-            if ha >= 0.5:
-                keep.append(p)
-                patches.append(round(ha, 3))
-        if keep:
-            geom_ll = unary_union(keep)
+        geom_ll, patches, dropped = vec.mask_to_polygons(
+            mask, d["transform"], d["crs"])
 
     total_ha = round(sum(patches), 2)
     px_m2 = d["pixel_m"] ** 2
@@ -163,21 +123,16 @@ def run_aoi(key: str, cfg: dict, early_w: str, late_w: str) -> dict:
         "change_ha": total_ha,
         "patches": len(patches),
         "largest_patch_ha": max(patches) if patches else 0.0,
+        # How much raw signal the half-hectare floor removed. Without this a
+        # quiet AOI and a speckle-heavy one report the same "0 ha".
+        "patches_below_floor": len(dropped),
+        "below_floor_ha": round(sum(dropped), 2),
         "valid_coverage_pct": round(
             100.0 * d["valid_px"] / max(d["total_px"], 1), 1),
-        "geometry": mapping(geom_ll) if geom_ll is not None else None,
+        "geometry": (vec.round_coords(mapping(geom_ll))
+                     if geom_ll is not None else None),
         "seconds": round(time.time() - t0, 1),
     }
-
-
-def _area_ha(geom):
-    """Planar area in hectares via a local scaling, good enough at this size."""
-    import math
-    from shapely.ops import transform as shp_transform
-    lat0 = geom.centroid.y
-    kx = 111320.0 * math.cos(math.radians(lat0))
-    m = shp_transform(lambda x, y, z=None: (x * kx, y * 110574.0), geom)
-    return m.area / 10000.0
 
 
 def run_sar(key: str, cfg: dict, early_w: str, late_w: str) -> dict:
@@ -188,50 +143,17 @@ def run_sar(key: str, cfg: dict, early_w: str, late_w: str) -> dict:
     list, the vectoriser and the output format. What differs is the physics,
     and that lives in fetch_sar.py.
     """
-    import numpy as np
-    from shapely.geometry import box, mapping
-    from shapely.ops import unary_union, transform as shp_transform
-    from rasterio.transform import xy
-    import pyproj
+    from shapely.geometry import mapping
+
+    import vectorise as vec
     import fetch_sar as sar
 
     t0 = time.time()
     d = sar.change(cfg["bbox"], early_w, late_w)
     mask = d["brighter"] | d["darker"]
 
-    polys = []
-    tr = d["transform"]
-    rows, cols = mask.shape
-    for r in range(rows):
-        row = mask[r]
-        if not row.any():
-            continue
-        c = 0
-        while c < cols:
-            if not row[c]:
-                c += 1
-                continue
-            c0 = c
-            while c < cols and row[c]:
-                c += 1
-            x0, y0 = xy(tr, r, c0, offset="ul")
-            x1, y1 = xy(tr, r + 1, c, offset="ul")
-            polys.append(box(min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1)))
-
-    geom_ll, patches = None, []
-    if polys:
-        to_ll = pyproj.Transformer.from_crs(d["crs"], "EPSG:4326",
-                                            always_xy=True).transform
-        merged = shp_transform(to_ll, unary_union(polys))
-        parts = ([merged] if merged.geom_type == "Polygon" else list(merged.geoms))
-        keep = []
-        for pp in parts:
-            ha = _area_ha(pp)
-            if ha >= 0.5:
-                keep.append(pp)
-                patches.append(round(ha, 3))
-        if keep:
-            geom_ll = unary_union(keep)
+    geom_ll, patches, dropped = vec.mask_to_polygons(
+        mask, d["transform"], d["crs"])
 
     return {
         "key": key + "-sar",
@@ -260,8 +182,13 @@ def run_sar(key: str, cfg: dict, early_w: str, late_w: str) -> dict:
         "cross_checked_vh": d["cross_checked_vh"],
         "patches": len(patches),
         "largest_patch_ha": max(patches) if patches else 0.0,
+        # How much raw signal the half-hectare floor removed. Without this a
+        # quiet AOI and a speckle-heavy one report the same "0 ha".
+        "patches_below_floor": len(dropped),
+        "below_floor_ha": round(sum(dropped), 2),
         "valid_coverage_pct": round(100.0 * d["valid_px"] / max(d["total_px"], 1), 1),
-        "geometry": mapping(geom_ll) if geom_ll is not None else None,
+        "geometry": (vec.round_coords(mapping(geom_ll))
+                     if geom_ll is not None else None),
         "seconds": round(time.time() - t0, 1),
     }
 
@@ -271,14 +198,31 @@ def main() -> int:
     ap.add_argument("--sar", action="store_true",
                     help="also run Sentinel-1 radar, which works through "
                          "monsoon cloud when optical returns nothing")
-    ap.add_argument("--aoi", choices=sorted(AOIS), action="append")
+    ap.add_argument("--aoi", action="append",
+                    help="AOI key; from the built-in list, or from the file "
+                         "given by --aoi-file")
+    ap.add_argument("--aoi-file",
+                    help="a data/aoi_plan.json, so the windows come from "
+                         "where mining actually is rather than from five "
+                         "boxes somebody typed")
     ap.add_argument("--years", type=int, default=5,
                     help="how far back the early window sits")
     ap.add_argument("--out", default=str(OUT))
     args = ap.parse_args()
 
     early_w, late_w = windows(args.years)
-    keys = args.aoi or sorted(AOIS)
+    aois = dict(AOIS)
+    if args.aoi_file:
+        plan = json.loads(pathlib.Path(args.aoi_file).read_text(encoding="utf-8"))
+        # The plan replaces the built-ins rather than adding to them: mixing
+        # hand-picked windows with derived ones makes a run impossible to
+        # reproduce from the plan alone.
+        aois = {a["key"]: {**a, "bbox": tuple(a["bbox"])} for a in plan["aois"]}
+        print(f"  {len(aois)} AOI(s) from {args.aoi_file}")
+    unknown = [k for k in (args.aoi or []) if k not in aois]
+    if unknown:
+        return print(f"unknown AOI(s): {', '.join(unknown)}") or 1
+    keys = args.aoi or sorted(aois)
     print(f"Real Sentinel-2 change detection")
     print(f"  early window {early_w}")
     print(f"  late  window {late_w}")
@@ -286,7 +230,7 @@ def main() -> int:
 
     results, failed = [], []
     for k in keys:
-        cfg = AOIS[k]
+        cfg = aois[k]
         try:
             r = run_aoi(k, cfg, early_w, late_w)
             results.append(r)
@@ -330,7 +274,13 @@ def main() -> int:
             "elsewhere in this platform. New bare ground is not by itself "
             "evidence of illegal mining - it is a prompt to check the lease.",
     }
-    Path(args.out).write_text(json.dumps(payload, indent=1), encoding="utf-8")
+    # Compact, not indented: these files are millions of coordinates with a
+    # small report on top, and indent=1 spends a newline and a space on each
+    # one -- 22 MB against 8.7 MB for byte-identical data, which put this
+    # file over the 20 MB ceiling data/check_dockerfile.py holds the API
+    # image to. Read the report fields with jq, not by eye.
+    Path(args.out).write_text(json.dumps(payload, separators=(",", ":")),
+                              encoding="utf-8")
     print(f"\n  wrote {args.out}")
     print(f"  {len(results)} AOIs detected, {len(failed)} skipped")
     return 0 if results else 1

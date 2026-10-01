@@ -18,6 +18,68 @@ import { api } from './api'
 
 const BAND_ORDER = ['Critical', 'High', 'Medium', 'Low']
 
+/**
+ * Raising a case from a finding.
+ *
+ * The evidence sent here is what the row already states -- the measurement,
+ * its unit, the threshold it crossed, and the sentence explaining why that
+ * band. Those are frozen server-side at open and never recomputed, so the
+ * figure an officer acts on is the figure they will be asked about later.
+ *
+ * It reports the outcome in place rather than navigating away. An officer
+ * working down a list of findings is doing exactly that, and taking them to a
+ * different view after every one would make the list unusable.
+ */
+function RaiseCase({ finding: a }) {
+  const [state, setState] = useState('idle')
+  const [msg, setMsg] = useState(null)
+
+  async function raise() {
+    setState('busy'); setMsg(null)
+    try {
+      const c = await api.openCase({
+        actor: 'field.officer',
+        subject_type: 'mine',
+        subject_id: a.mine_code,
+        finding_kind: a.kind,
+        severity: (a.band || '').toLowerCase() || undefined,
+        note: a.reason,
+        evidence: {
+          measure: a.measure,
+          measure_value: a.measure_value,
+          measure_unit: a.measure_unit,
+          threshold: a.threshold,
+          detail: a.detail,
+          reason: a.reason,
+          mine_name: a.mine_name,
+          operator: a.operator,
+          district: a.district,
+          state: a.state,
+          mineral: a.mineral,
+          // Which backend computed it, so a case opened against the
+          // demonstration seed is never mistaken for one raised on real ground.
+          source: 'worklist',
+        },
+      })
+      setState('done'); setMsg(c.case_id)
+    } catch (e) {
+      setState('idle'); setMsg(e.message)
+    }
+  }
+
+  if (state === 'done') {
+    return <span className="wr-raised">Case {msg}</span>
+  }
+  return (
+    <>
+      <button className="wr-case" disabled={state === 'busy'} onClick={raise}>
+        {state === 'busy' ? 'Opening…' : 'Open case'}
+      </button>
+      {msg && <span className="wr-raiseerr">{msg}</span>}
+    </>
+  )
+}
+
 export default function Worklist({ onOpenMine, onDraft }) {
   const [data, setData] = useState(null)
   const [err, setErr] = useState(null)
@@ -84,8 +146,13 @@ export default function Worklist({ onOpenMine, onDraft }) {
       )}
 
       <ol className="worklist">
-        {data.items.map((a, i) => (
-          <li key={i} className={`workrow b-${a.band.toLowerCase()}`}>
+        {/* Keyed by the finding, not by position. With an index key React
+            reuses the row component when the filter changes, and the "Case
+            raised" confirmation stays with the slot rather than the finding --
+            which put a case id for one mine on another mine's row. */}
+        {data.items.map((a) => (
+          <li key={`${a.mine_code}:${a.kind}:${a.detail}`}
+              className={`workrow b-${a.band.toLowerCase()}`}>
             <div className="wr-band">
               <span className={`bandtag b-${a.band.toLowerCase()}`}>{a.band}</span>
             </div>
@@ -118,6 +185,7 @@ export default function Worklist({ onOpenMine, onDraft }) {
                   Draft notice
                 </button>
               )}
+              <RaiseCase finding={a} />
             </div>
           </li>
         ))}

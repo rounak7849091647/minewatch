@@ -29,11 +29,60 @@ coalfield-platform/data/imagery/_contact_sheet.png
 coalfield-platform/data/imagery/_raw_*
 coalfield-platform/data/imagery/_partial_*
 
+# --------------------------------------------------------- enforcement record
+# Cases are what a deployment DID, not part of the demonstration data. They
+# carry an append-only audit chain, so committing one machine's file and
+# pulling another's would merge two chains into one that verifies as broken.
+# A real deployment keeps these in PostGIS (db/05_enforcement.sql), not here.
+coalfield-platform/data/enforcement_cases.json
+coalfield-platform/data/enforcement_cases_audit.json
+# The review queue is one deployment's backlog, rebuilt by data/monitor.py.
+coalfield-platform/data/review_queue.json
+# A lease register is a Directorate's own data. It does not belong in a code
+# repository, and committing one would also fix its vintage in git history
+# while the real register moves on.
+coalfield-platform/data/lease_register.json
+coalfield-platform/data/lease_findings.json
+
+# ------------------------------------------------------------------- TLS
+# Certificates and private keys. A private key in git history is permanent,
+# and deploy/make-dev-cert.sh regenerates the development one in a second.
+# The script and the nginx config are the parts worth versioning.
+coalfield-platform/deploy/tls/
+*.pem
+*.key
+
 # --------------------------------------------------------------------- secrets
 .env
 *.env
 !*.env.example
 coalfield-platform/web/.env
+
+# --------------------------------------------------- commercial, not code
+# Bid strategy. D6 left open whether these belong in a code repository and
+# this settles it: they do not. They stay on disk and are referenced by the
+# documents that need them, but they never enter git history — a blob that
+# gets in is permanent, and removing the last bid document that did took a
+# git-filter-repo rewrite and a force-push.
+#
+# gis/AI_ML_STACK.md is deliberately NOT here: it is a technical tool list,
+# not commercial strategy, and D6 does not name it.
+gis/HANDOFF.md
+gis/PROJECT_PLAN.md
+gis/OPEN_SOURCE_DELIVERY_PLAN.md
+
+# ------------------------------------------------- deck build intermediates
+# The finished decks in presentation-output/ are deliverables and are kept.
+# These two hold what was used to make them -- 150 intermediate screenshots
+# and a superseded candidate -- 25 MB of binaries that regenerate. A blob in
+# git history is permanent: removing the last one that got in took a
+# git-filter-repo rewrite and a force-push (DECISIONS.md D6).
+.codex-build/
+.codex-finalizer/
+
+# Empty scratch directories left by other tooling.
+.chart-data-*/
+untitled folder/
 
 # ----------------------------------------------------------------------- local
 *.log

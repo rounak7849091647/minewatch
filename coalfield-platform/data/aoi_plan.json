@@ -1,0 +1,1603 @@
+{
+ "generated_for": [
+  "Telangana",
+  "Odisha"
+ ],
+ "tile_deg": 0.2,
+ "min_working_ha": 60.0,
+ "source": "OpenStreetMap via data/ingest.py, data/imported_boundaries.json",
+ "what_this_is_not": "Mapped workings are volunteer tracings, not sanctioned lease extents. These windows say where to LOOK; nothing here is a boundary an enforcement finding may be measured against.",
+ "state_attribution": "By search rectangle, not administrative boundary. The Odisha box overlaps Chhattisgarh, so Kusmunda (Korba) and Gare Palma (Raigarh) appear under Odisha. Resolving it needs admin boundaries, which this repository does not carry.",
+ "totals": {
+  "Odisha": {
+   "workings": 381,
+   "working_ha": 24777.7
+  },
+  "Telangana": {
+   "workings": 208,
+   "working_ha": 20013.2
+  }
+ },
+ "aois": [
+  {
+   "key": "od-425-104",
+   "name": "Ananta coal mine",
+   "state": "Odisha",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": "Coal",
+   "note": "13 mapped working(s), 3231.8 ha, from OpenStreetMap",
+   "bbox": [
+    85.0,
+    20.8,
+    85.2,
+    21.0
+   ],
+   "workings": 13,
+   "working_ha": 3231.8
+  },
+  {
+   "key": "te-397-93",
+   "name": "Ramagundam III Coal Mine",
+   "state": "Telangana",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": "Coal",
+   "note": "3 mapped working(s), 2666.4 ha, from OpenStreetMap",
+   "bbox": [
+    79.4,
+    18.6,
+    79.6,
+    18.8
+   ],
+   "workings": 3,
+   "working_ha": 2666.4
+  },
+  {
+   "key": "od-426-109",
+   "name": "Odisha tile 426/109",
+   "state": "Odisha",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": "Iron Ore",
+   "note": "46 mapped working(s), 2463.6 ha, from OpenStreetMap",
+   "bbox": [
+    85.2,
+    21.8,
+    85.4,
+    22.0
+   ],
+   "workings": 46,
+   "working_ha": 2463.6
+  },
+  {
+   "key": "te-403-89",
+   "name": "Manuguru II Coal Mine",
+   "state": "Telangana",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": "Coal",
+   "note": "1 mapped working(s), 1703.6 ha, from OpenStreetMap",
+   "bbox": [
+    80.6,
+    17.8,
+    80.8,
+    18.0
+   ],
+   "workings": 1,
+   "working_ha": 1703.6
+  },
+  {
+   "key": "od-427-109",
+   "name": "Odisha tile 427/109",
+   "state": "Odisha",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": "Iron Ore",
+   "note": "14 mapped working(s), 1544.5 ha, from OpenStreetMap",
+   "bbox": [
+    85.4,
+    21.8,
+    85.6,
+    22.0
+   ],
+   "workings": 14,
+   "working_ha": 1544.5
+  },
+  {
+   "key": "od-428-105",
+   "name": "TISCO",
+   "state": "Odisha",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": null,
+   "note": "2 mapped working(s), 1446.3 ha, from OpenStreetMap",
+   "bbox": [
+    85.6,
+    21.0,
+    85.8,
+    21.2
+   ],
+   "workings": 2,
+   "working_ha": 1446.3
+  }
+ ],
+ "below_floor": [
+  {
+   "key": "te-386-95",
+   "name": "Telangana tile 386/95",
+   "state": "Telangana",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": null,
+   "note": "1 mapped working(s), 28.7 ha, from OpenStreetMap",
+   "bbox": [
+    77.2,
+    19.0,
+    77.4,
+    19.2
+   ],
+   "workings": 1,
+   "working_ha": 28.7,
+   "why": "only 28.7 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "te-387-87",
+   "name": "Telangana tile 387/87",
+   "state": "Telangana",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": null,
+   "note": "2 mapped working(s), 57.7 ha, from OpenStreetMap",
+   "bbox": [
+    77.4,
+    17.4,
+    77.6,
+    17.6
+   ],
+   "workings": 2,
+   "working_ha": 57.7,
+   "why": "only 57.7 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "te-387-88",
+   "name": "Telangana tile 387/88",
+   "state": "Telangana",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": "Laterite",
+   "note": "9 mapped working(s), 15.2 ha, from OpenStreetMap",
+   "bbox": [
+    77.4,
+    17.6,
+    77.6,
+    17.8
+   ],
+   "workings": 9,
+   "working_ha": 15.2,
+   "why": "only 15.2 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "te-387-90",
+   "name": "Telangana tile 387/90",
+   "state": "Telangana",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": null,
+   "note": "3 mapped working(s), 23.3 ha, from OpenStreetMap",
+   "bbox": [
+    77.4,
+    18.0,
+    77.6,
+    18.2
+   ],
+   "workings": 3,
+   "working_ha": 23.3,
+   "why": "only 23.3 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "te-387-95",
+   "name": "Telangana tile 387/95",
+   "state": "Telangana",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": null,
+   "note": "1 mapped working(s), 18.6 ha, from OpenStreetMap",
+   "bbox": [
+    77.4,
+    19.0,
+    77.6,
+    19.2
+   ],
+   "workings": 1,
+   "working_ha": 18.6,
+   "why": "only 18.6 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "te-389-87",
+   "name": "Telangana tile 389/87",
+   "state": "Telangana",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": null,
+   "note": "1 mapped working(s), 0.8 ha, from OpenStreetMap",
+   "bbox": [
+    77.8,
+    17.4,
+    78.0,
+    17.6
+   ],
+   "workings": 1,
+   "working_ha": 0.8,
+   "why": "only 0.8 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "te-390-88",
+   "name": "Telangana tile 390/88",
+   "state": "Telangana",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": null,
+   "note": "2 mapped working(s), 54.8 ha, from OpenStreetMap",
+   "bbox": [
+    78.0,
+    17.6,
+    78.2,
+    17.8
+   ],
+   "workings": 2,
+   "working_ha": 54.8,
+   "why": "only 54.8 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "te-390-89",
+   "name": "Telangana tile 390/89",
+   "state": "Telangana",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": null,
+   "note": "1 mapped working(s), 5.2 ha, from OpenStreetMap",
+   "bbox": [
+    78.0,
+    17.8,
+    78.2,
+    18.0
+   ],
+   "workings": 1,
+   "working_ha": 5.2,
+   "why": "only 5.2 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "te-390-95",
+   "name": "Telangana tile 390/95",
+   "state": "Telangana",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": null,
+   "note": "1 mapped working(s), 2.3 ha, from OpenStreetMap",
+   "bbox": [
+    78.0,
+    19.0,
+    78.2,
+    19.2
+   ],
+   "workings": 1,
+   "working_ha": 2.3,
+   "why": "only 2.3 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "te-391-86",
+   "name": "Telangana tile 391/86",
+   "state": "Telangana",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": null,
+   "note": "2 mapped working(s), 36.6 ha, from OpenStreetMap",
+   "bbox": [
+    78.2,
+    17.2,
+    78.4,
+    17.4
+   ],
+   "workings": 2,
+   "working_ha": 36.6,
+   "why": "only 36.6 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "te-391-95",
+   "name": "Telangana tile 391/95",
+   "state": "Telangana",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": "gravel",
+   "note": "5 mapped working(s), 18.5 ha, from OpenStreetMap",
+   "bbox": [
+    78.2,
+    19.0,
+    78.4,
+    19.2
+   ],
+   "workings": 5,
+   "working_ha": 18.5,
+   "why": "only 18.5 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "te-392-95",
+   "name": "Telangana tile 392/95",
+   "state": "Telangana",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": null,
+   "note": "1 mapped working(s), 2.1 ha, from OpenStreetMap",
+   "bbox": [
+    78.4,
+    19.0,
+    78.6,
+    19.2
+   ],
+   "workings": 1,
+   "working_ha": 2.1,
+   "why": "only 2.1 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "te-393-86",
+   "name": "Telangana tile 393/86",
+   "state": "Telangana",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": null,
+   "note": "1 mapped working(s), 6.6 ha, from OpenStreetMap",
+   "bbox": [
+    78.6,
+    17.2,
+    78.8,
+    17.4
+   ],
+   "workings": 1,
+   "working_ha": 6.6,
+   "why": "only 6.6 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "te-394-82",
+   "name": "Telangana tile 394/82",
+   "state": "Telangana",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": null,
+   "note": "1 mapped working(s), 8.8 ha, from OpenStreetMap",
+   "bbox": [
+    78.8,
+    16.4,
+    79.0,
+    16.6
+   ],
+   "workings": 1,
+   "working_ha": 8.8,
+   "why": "only 8.8 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "te-394-90",
+   "name": "Telangana tile 394/90",
+   "state": "Telangana",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": null,
+   "note": "1 mapped working(s), 2.6 ha, from OpenStreetMap",
+   "bbox": [
+    78.8,
+    18.0,
+    79.0,
+    18.2
+   ],
+   "workings": 1,
+   "working_ha": 2.6,
+   "why": "only 2.6 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "te-394-91",
+   "name": "Telangana tile 394/91",
+   "state": "Telangana",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": null,
+   "note": "1 mapped working(s), 1.9 ha, from OpenStreetMap",
+   "bbox": [
+    78.8,
+    18.2,
+    79.0,
+    18.4
+   ],
+   "workings": 1,
+   "working_ha": 1.9,
+   "why": "only 1.9 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "te-394-98",
+   "name": "Telangana tile 394/98",
+   "state": "Telangana",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": null,
+   "note": "1 mapped working(s), 4.5 ha, from OpenStreetMap",
+   "bbox": [
+    78.8,
+    19.6,
+    79.0,
+    19.8
+   ],
+   "workings": 1,
+   "working_ha": 4.5,
+   "why": "only 4.5 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "te-395-97",
+   "name": "Telangana tile 395/97",
+   "state": "Telangana",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": null,
+   "note": "1 mapped working(s), 5.7 ha, from OpenStreetMap",
+   "bbox": [
+    79.0,
+    19.4,
+    79.2,
+    19.6
+   ],
+   "workings": 1,
+   "working_ha": 5.7,
+   "why": "only 5.7 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "te-396-91",
+   "name": "Telangana tile 396/91",
+   "state": "Telangana",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": null,
+   "note": "1 mapped working(s), 3.9 ha, from OpenStreetMap",
+   "bbox": [
+    79.2,
+    18.2,
+    79.4,
+    18.4
+   ],
+   "workings": 1,
+   "working_ha": 3.9,
+   "why": "only 3.9 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "te-396-92",
+   "name": "Telangana tile 396/92",
+   "state": "Telangana",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": null,
+   "note": "1 mapped working(s), 5.5 ha, from OpenStreetMap",
+   "bbox": [
+    79.2,
+    18.4,
+    79.4,
+    18.6
+   ],
+   "workings": 1,
+   "working_ha": 5.5,
+   "why": "only 5.5 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "te-396-94",
+   "name": "Telangana tile 396/94",
+   "state": "Telangana",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": null,
+   "note": "1 mapped working(s), 2.1 ha, from OpenStreetMap",
+   "bbox": [
+    79.2,
+    18.8,
+    79.4,
+    19.0
+   ],
+   "workings": 1,
+   "working_ha": 2.1,
+   "why": "only 2.1 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "te-396-97",
+   "name": "Telangana tile 396/97",
+   "state": "Telangana",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": null,
+   "note": "1 mapped working(s), 16.1 ha, from OpenStreetMap",
+   "bbox": [
+    79.2,
+    19.4,
+    79.4,
+    19.6
+   ],
+   "workings": 1,
+   "working_ha": 16.1,
+   "why": "only 16.1 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "te-398-79",
+   "name": "Telangana tile 398/79",
+   "state": "Telangana",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": null,
+   "note": "1 mapped working(s), 47.6 ha, from OpenStreetMap",
+   "bbox": [
+    79.6,
+    15.8,
+    79.8,
+    16.0
+   ],
+   "workings": 1,
+   "working_ha": 47.6,
+   "why": "only 47.6 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "te-398-82",
+   "name": "Telangana tile 398/82",
+   "state": "Telangana",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": null,
+   "note": "1 mapped working(s), 26.7 ha, from OpenStreetMap",
+   "bbox": [
+    79.6,
+    16.4,
+    79.8,
+    16.6
+   ],
+   "workings": 1,
+   "working_ha": 26.7,
+   "why": "only 26.7 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "te-398-85",
+   "name": "Telangana tile 398/85",
+   "state": "Telangana",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": null,
+   "note": "1 mapped working(s), 27.6 ha, from OpenStreetMap",
+   "bbox": [
+    79.6,
+    17.0,
+    79.8,
+    17.2
+   ],
+   "workings": 1,
+   "working_ha": 27.6,
+   "why": "only 27.6 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "te-398-88",
+   "name": "Telangana tile 398/88",
+   "state": "Telangana",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": null,
+   "note": "5 mapped working(s), 53.1 ha, from OpenStreetMap",
+   "bbox": [
+    79.6,
+    17.6,
+    79.8,
+    17.8
+   ],
+   "workings": 5,
+   "working_ha": 53.1,
+   "why": "only 53.1 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "te-398-90",
+   "name": "Telangana tile 398/90",
+   "state": "Telangana",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": null,
+   "note": "2 mapped working(s), 13.6 ha, from OpenStreetMap",
+   "bbox": [
+    79.6,
+    18.0,
+    79.8,
+    18.2
+   ],
+   "workings": 2,
+   "working_ha": 13.6,
+   "why": "only 13.6 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "te-399-91",
+   "name": "Telangana tile 399/91",
+   "state": "Telangana",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": null,
+   "note": "1 mapped working(s), 9.4 ha, from OpenStreetMap",
+   "bbox": [
+    79.8,
+    18.2,
+    80.0,
+    18.4
+   ],
+   "workings": 1,
+   "working_ha": 9.4,
+   "why": "only 9.4 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "te-400-80",
+   "name": "Telangana tile 400/80",
+   "state": "Telangana",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": null,
+   "note": "1 mapped working(s), 18.7 ha, from OpenStreetMap",
+   "bbox": [
+    80.0,
+    16.0,
+    80.2,
+    16.2
+   ],
+   "workings": 1,
+   "working_ha": 18.7,
+   "why": "only 18.7 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "te-403-82",
+   "name": "Telangana tile 403/82",
+   "state": "Telangana",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": null,
+   "note": "3 mapped working(s), 40.4 ha, from OpenStreetMap",
+   "bbox": [
+    80.6,
+    16.4,
+    80.8,
+    16.6
+   ],
+   "workings": 3,
+   "working_ha": 40.4,
+   "why": "only 40.4 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "te-405-99",
+   "name": "Telangana tile 405/99",
+   "state": "Telangana",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": null,
+   "note": "1 mapped working(s), 22.3 ha, from OpenStreetMap",
+   "bbox": [
+    81.0,
+    19.8,
+    81.2,
+    20.0
+   ],
+   "workings": 1,
+   "working_ha": 22.3,
+   "why": "only 22.3 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "te-406-97",
+   "name": "Telangana tile 406/97",
+   "state": "Telangana",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": null,
+   "note": "1 mapped working(s), 15.4 ha, from OpenStreetMap",
+   "bbox": [
+    81.2,
+    19.4,
+    81.4,
+    19.6
+   ],
+   "workings": 1,
+   "working_ha": 15.4,
+   "why": "only 15.4 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "od-408-111",
+   "name": "Odisha tile 408/111",
+   "state": "Odisha",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": null,
+   "note": "2 mapped working(s), 22.0 ha, from OpenStreetMap",
+   "bbox": [
+    81.6,
+    22.2,
+    81.8,
+    22.4
+   ],
+   "workings": 2,
+   "working_ha": 22.0,
+   "why": "only 22.0 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "od-409-94",
+   "name": "Odisha tile 409/94",
+   "state": "Odisha",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": null,
+   "note": "1 mapped working(s), 4.1 ha, from OpenStreetMap",
+   "bbox": [
+    81.8,
+    18.8,
+    82.0,
+    19.0
+   ],
+   "workings": 1,
+   "working_ha": 4.1,
+   "why": "only 4.1 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "od-409-95",
+   "name": "Odisha tile 409/95",
+   "state": "Odisha",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": null,
+   "note": "1 mapped working(s), 6.4 ha, from OpenStreetMap",
+   "bbox": [
+    81.8,
+    19.0,
+    82.0,
+    19.2
+   ],
+   "workings": 1,
+   "working_ha": 6.4,
+   "why": "only 6.4 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "od-412-111",
+   "name": "Odisha tile 412/111",
+   "state": "Odisha",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": null,
+   "note": "2 mapped working(s), 22.0 ha, from OpenStreetMap",
+   "bbox": [
+    82.4,
+    22.2,
+    82.6,
+    22.4
+   ],
+   "workings": 2,
+   "working_ha": 22.0,
+   "why": "only 22.0 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "od-412-112",
+   "name": "Dhelwadih",
+   "state": "Odisha",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": null,
+   "note": "1 mapped working(s), 4.2 ha, from OpenStreetMap",
+   "bbox": [
+    82.4,
+    22.4,
+    82.6,
+    22.6
+   ],
+   "workings": 1,
+   "working_ha": 4.2,
+   "why": "only 4.2 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "od-413-89",
+   "name": "Odisha tile 413/89",
+   "state": "Odisha",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": null,
+   "note": "1 mapped working(s), 16.2 ha, from OpenStreetMap",
+   "bbox": [
+    82.6,
+    17.8,
+    82.8,
+    18.0
+   ],
+   "workings": 1,
+   "working_ha": 16.2,
+   "why": "only 16.2 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "od-413-90",
+   "name": "Odisha tile 413/90",
+   "state": "Odisha",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": null,
+   "note": "1 mapped working(s), 2.8 ha, from OpenStreetMap",
+   "bbox": [
+    82.6,
+    18.0,
+    82.8,
+    18.2
+   ],
+   "workings": 1,
+   "working_ha": 2.8,
+   "why": "only 2.8 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "od-413-93",
+   "name": "Odisha tile 413/93",
+   "state": "Odisha",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": null,
+   "note": "1 mapped working(s), 1.2 ha, from OpenStreetMap",
+   "bbox": [
+    82.6,
+    18.6,
+    82.8,
+    18.8
+   ],
+   "workings": 1,
+   "working_ha": 1.2,
+   "why": "only 1.2 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "od-413-100",
+   "name": "Odisha tile 413/100",
+   "state": "Odisha",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": null,
+   "note": "1 mapped working(s), 26.5 ha, from OpenStreetMap",
+   "bbox": [
+    82.6,
+    20.0,
+    82.8,
+    20.2
+   ],
+   "workings": 1,
+   "working_ha": 26.5,
+   "why": "only 26.5 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "od-414-90",
+   "name": "Odisha tile 414/90",
+   "state": "Odisha",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": null,
+   "note": "1 mapped working(s), 4.0 ha, from OpenStreetMap",
+   "bbox": [
+    82.8,
+    18.0,
+    83.0,
+    18.2
+   ],
+   "workings": 1,
+   "working_ha": 4.0,
+   "why": "only 4.0 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "od-414-92",
+   "name": "Odisha tile 414/92",
+   "state": "Odisha",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": null,
+   "note": "1 mapped working(s), 15.5 ha, from OpenStreetMap",
+   "bbox": [
+    82.8,
+    18.4,
+    83.0,
+    18.6
+   ],
+   "workings": 1,
+   "working_ha": 15.5,
+   "why": "only 15.5 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "od-414-94",
+   "name": "Odisha tile 414/94",
+   "state": "Odisha",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": null,
+   "note": "1 mapped working(s), 35.3 ha, from OpenStreetMap",
+   "bbox": [
+    82.8,
+    18.8,
+    83.0,
+    19.0
+   ],
+   "workings": 1,
+   "working_ha": 35.3,
+   "why": "only 35.3 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "od-414-111",
+   "name": "Odisha tile 414/111",
+   "state": "Odisha",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": null,
+   "note": "1 mapped working(s), 2.4 ha, from OpenStreetMap",
+   "bbox": [
+    82.8,
+    22.2,
+    83.0,
+    22.4
+   ],
+   "workings": 1,
+   "working_ha": 2.4,
+   "why": "only 2.4 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "od-415-89",
+   "name": "Odisha tile 415/89",
+   "state": "Odisha",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": null,
+   "note": "2 mapped working(s), 16.0 ha, from OpenStreetMap",
+   "bbox": [
+    83.0,
+    17.8,
+    83.2,
+    18.0
+   ],
+   "workings": 2,
+   "working_ha": 16.0,
+   "why": "only 16.0 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "od-415-90",
+   "name": "Odisha tile 415/90",
+   "state": "Odisha",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": null,
+   "note": "3 mapped working(s), 44.9 ha, from OpenStreetMap",
+   "bbox": [
+    83.0,
+    18.0,
+    83.2,
+    18.2
+   ],
+   "workings": 3,
+   "working_ha": 44.9,
+   "why": "only 44.9 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "od-415-92",
+   "name": "Odisha tile 415/92",
+   "state": "Odisha",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": null,
+   "note": "1 mapped working(s), 10.0 ha, from OpenStreetMap",
+   "bbox": [
+    83.0,
+    18.4,
+    83.2,
+    18.6
+   ],
+   "workings": 1,
+   "working_ha": 10.0,
+   "why": "only 10.0 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "od-415-108",
+   "name": "Odisha tile 415/108",
+   "state": "Odisha",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": null,
+   "note": "2 mapped working(s), 58.5 ha, from OpenStreetMap",
+   "bbox": [
+    83.0,
+    21.6,
+    83.2,
+    21.8
+   ],
+   "workings": 2,
+   "working_ha": 58.5,
+   "why": "only 58.5 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "od-416-90",
+   "name": "Odisha tile 416/90",
+   "state": "Odisha",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": null,
+   "note": "4 mapped working(s), 32.0 ha, from OpenStreetMap",
+   "bbox": [
+    83.2,
+    18.0,
+    83.4,
+    18.2
+   ],
+   "workings": 4,
+   "working_ha": 32.0,
+   "why": "only 32.0 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "od-416-91",
+   "name": "Odisha tile 416/91",
+   "state": "Odisha",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": null,
+   "note": "1 mapped working(s), 19.1 ha, from OpenStreetMap",
+   "bbox": [
+    83.2,
+    18.2,
+    83.4,
+    18.4
+   ],
+   "workings": 1,
+   "working_ha": 19.1,
+   "why": "only 19.1 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "od-416-92",
+   "name": "Odisha tile 416/92",
+   "state": "Odisha",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": null,
+   "note": "3 mapped working(s), 15.2 ha, from OpenStreetMap",
+   "bbox": [
+    83.2,
+    18.4,
+    83.4,
+    18.6
+   ],
+   "workings": 3,
+   "working_ha": 15.2,
+   "why": "only 15.2 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "od-416-111",
+   "name": "Jampali coal mine",
+   "state": "Odisha",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": "Coal",
+   "note": "1 mapped working(s), 52.7 ha, from OpenStreetMap",
+   "bbox": [
+    83.2,
+    22.2,
+    83.4,
+    22.4
+   ],
+   "workings": 1,
+   "working_ha": 52.7,
+   "why": "only 52.7 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "od-417-91",
+   "name": "Odisha tile 417/91",
+   "state": "Odisha",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": null,
+   "note": "4 mapped working(s), 48.4 ha, from OpenStreetMap",
+   "bbox": [
+    83.4,
+    18.2,
+    83.6,
+    18.4
+   ],
+   "workings": 4,
+   "working_ha": 48.4,
+   "why": "only 48.4 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "od-417-92",
+   "name": "Odisha tile 417/92",
+   "state": "Odisha",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": null,
+   "note": "1 mapped working(s), 7.2 ha, from OpenStreetMap",
+   "bbox": [
+    83.4,
+    18.4,
+    83.6,
+    18.6
+   ],
+   "workings": 1,
+   "working_ha": 7.2,
+   "why": "only 7.2 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "od-417-105",
+   "name": "Odisha tile 417/105",
+   "state": "Odisha",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": null,
+   "note": "1 mapped working(s), 2.4 ha, from OpenStreetMap",
+   "bbox": [
+    83.4,
+    21.0,
+    83.6,
+    21.2
+   ],
+   "workings": 1,
+   "working_ha": 2.4,
+   "why": "only 2.4 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "od-417-106",
+   "name": "Odisha tile 417/106",
+   "state": "Odisha",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": "clay",
+   "note": "20 mapped working(s), 31.8 ha, from OpenStreetMap",
+   "bbox": [
+    83.4,
+    21.2,
+    83.6,
+    21.4
+   ],
+   "workings": 20,
+   "working_ha": 31.8,
+   "why": "only 31.8 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "od-417-111",
+   "name": "Talaipalli Mine",
+   "state": "Odisha",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": "Coal",
+   "note": "1 mapped working(s), 14.4 ha, from OpenStreetMap",
+   "bbox": [
+    83.4,
+    22.2,
+    83.6,
+    22.4
+   ],
+   "workings": 1,
+   "working_ha": 14.4,
+   "why": "only 14.4 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "od-418-91",
+   "name": "Odisha tile 418/91",
+   "state": "Odisha",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": null,
+   "note": "4 mapped working(s), 44.1 ha, from OpenStreetMap",
+   "bbox": [
+    83.6,
+    18.2,
+    83.8,
+    18.4
+   ],
+   "workings": 4,
+   "working_ha": 44.1,
+   "why": "only 44.1 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "od-418-92",
+   "name": "Odisha tile 418/92",
+   "state": "Odisha",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": null,
+   "note": "4 mapped working(s), 29.2 ha, from OpenStreetMap",
+   "bbox": [
+    83.6,
+    18.4,
+    83.8,
+    18.6
+   ],
+   "workings": 4,
+   "working_ha": 29.2,
+   "why": "only 29.2 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "od-418-106",
+   "name": "Odisha tile 418/106",
+   "state": "Odisha",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": "clay",
+   "note": "4 mapped working(s), 5.4 ha, from OpenStreetMap",
+   "bbox": [
+    83.6,
+    21.2,
+    83.8,
+    21.4
+   ],
+   "workings": 4,
+   "working_ha": 5.4,
+   "why": "only 5.4 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "od-418-107",
+   "name": "Odisha tile 418/107",
+   "state": "Odisha",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": "clay",
+   "note": "4 mapped working(s), 4.3 ha, from OpenStreetMap",
+   "bbox": [
+    83.6,
+    21.4,
+    83.8,
+    21.6
+   ],
+   "workings": 4,
+   "working_ha": 4.3,
+   "why": "only 4.3 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "od-419-91",
+   "name": "Odisha tile 419/91",
+   "state": "Odisha",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": null,
+   "note": "8 mapped working(s), 53.9 ha, from OpenStreetMap",
+   "bbox": [
+    83.8,
+    18.2,
+    84.0,
+    18.4
+   ],
+   "workings": 8,
+   "working_ha": 53.9,
+   "why": "only 53.9 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "od-419-93",
+   "name": "Odisha tile 419/93",
+   "state": "Odisha",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": "sand",
+   "note": "1 mapped working(s), 3.8 ha, from OpenStreetMap",
+   "bbox": [
+    83.8,
+    18.6,
+    84.0,
+    18.8
+   ],
+   "workings": 1,
+   "working_ha": 3.8,
+   "why": "only 3.8 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "od-419-106",
+   "name": "Odisha tile 419/106",
+   "state": "Odisha",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": "clay",
+   "note": "1 mapped working(s), 1.2 ha, from OpenStreetMap",
+   "bbox": [
+    83.8,
+    21.2,
+    84.0,
+    21.4
+   ],
+   "workings": 1,
+   "working_ha": 1.2,
+   "why": "only 1.2 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "od-419-107",
+   "name": "Odisha tile 419/107",
+   "state": "Odisha",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": "clay",
+   "note": "1 mapped working(s), 2.8 ha, from OpenStreetMap",
+   "bbox": [
+    83.8,
+    21.4,
+    84.0,
+    21.6
+   ],
+   "workings": 1,
+   "working_ha": 2.8,
+   "why": "only 2.8 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "od-419-110",
+   "name": "Odisha tile 419/110",
+   "state": "Odisha",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": null,
+   "note": "1 mapped working(s), 7.3 ha, from OpenStreetMap",
+   "bbox": [
+    83.8,
+    22.0,
+    84.0,
+    22.2
+   ],
+   "workings": 1,
+   "working_ha": 7.3,
+   "why": "only 7.3 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "od-420-93",
+   "name": "Odisha tile 420/93",
+   "state": "Odisha",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": null,
+   "note": "1 mapped working(s), 2.8 ha, from OpenStreetMap",
+   "bbox": [
+    84.0,
+    18.6,
+    84.2,
+    18.8
+   ],
+   "workings": 1,
+   "working_ha": 2.8,
+   "why": "only 2.8 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "od-420-107",
+   "name": "Odisha tile 420/107",
+   "state": "Odisha",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": null,
+   "note": "2 mapped working(s), 17.3 ha, from OpenStreetMap",
+   "bbox": [
+    84.0,
+    21.4,
+    84.2,
+    21.6
+   ],
+   "workings": 2,
+   "working_ha": 17.3,
+   "why": "only 17.3 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "od-420-108",
+   "name": "Odisha tile 420/108",
+   "state": "Odisha",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": null,
+   "note": "1 mapped working(s), 16.4 ha, from OpenStreetMap",
+   "bbox": [
+    84.0,
+    21.6,
+    84.2,
+    21.8
+   ],
+   "workings": 1,
+   "working_ha": 16.4,
+   "why": "only 16.4 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "od-422-94",
+   "name": "Odisha tile 422/94",
+   "state": "Odisha",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": null,
+   "note": "4 mapped working(s), 55.8 ha, from OpenStreetMap",
+   "bbox": [
+    84.4,
+    18.8,
+    84.6,
+    19.0
+   ],
+   "workings": 4,
+   "working_ha": 55.8,
+   "why": "only 55.8 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "od-423-96",
+   "name": "Odisha tile 423/96",
+   "state": "Odisha",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": null,
+   "note": "1 mapped working(s), 40.3 ha, from OpenStreetMap",
+   "bbox": [
+    84.6,
+    19.2,
+    84.8,
+    19.4
+   ],
+   "workings": 1,
+   "working_ha": 40.3,
+   "why": "only 40.3 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "od-423-111",
+   "name": "Odisha tile 423/111",
+   "state": "Odisha",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": null,
+   "note": "1 mapped working(s), 11.2 ha, from OpenStreetMap",
+   "bbox": [
+    84.6,
+    22.2,
+    84.8,
+    22.4
+   ],
+   "workings": 1,
+   "working_ha": 11.2,
+   "why": "only 11.2 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "od-424-96",
+   "name": "Odisha tile 424/96",
+   "state": "Odisha",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": null,
+   "note": "1 mapped working(s), 4.9 ha, from OpenStreetMap",
+   "bbox": [
+    84.8,
+    19.2,
+    85.0,
+    19.4
+   ],
+   "workings": 1,
+   "working_ha": 4.9,
+   "why": "only 4.9 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "od-424-111",
+   "name": "Odisha tile 424/111",
+   "state": "Odisha",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": "clay",
+   "note": "6 mapped working(s), 21.4 ha, from OpenStreetMap",
+   "bbox": [
+    84.8,
+    22.2,
+    85.0,
+    22.4
+   ],
+   "workings": 6,
+   "working_ha": 21.4,
+   "why": "only 21.4 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "od-428-112",
+   "name": "Odisha tile 428/112",
+   "state": "Odisha",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": "clay",
+   "note": "2 mapped working(s), 40.4 ha, from OpenStreetMap",
+   "bbox": [
+    85.6,
+    22.4,
+    85.8,
+    22.6
+   ],
+   "workings": 2,
+   "working_ha": 40.4,
+   "why": "only 40.4 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "od-430-106",
+   "name": "Odisha tile 430/106",
+   "state": "Odisha",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": null,
+   "note": "1 mapped working(s), 24.4 ha, from OpenStreetMap",
+   "bbox": [
+    86.0,
+    21.2,
+    86.2,
+    21.4
+   ],
+   "workings": 1,
+   "working_ha": 24.4,
+   "why": "only 24.4 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "od-430-110",
+   "name": "Odisha tile 430/110",
+   "state": "Odisha",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": null,
+   "note": "1 mapped working(s), 59.0 ha, from OpenStreetMap",
+   "bbox": [
+    86.0,
+    22.0,
+    86.2,
+    22.2
+   ],
+   "workings": 1,
+   "working_ha": 59.0,
+   "why": "only 59.0 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "od-431-110",
+   "name": "Odisha tile 431/110",
+   "state": "Odisha",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": null,
+   "note": "1 mapped working(s), 15.3 ha, from OpenStreetMap",
+   "bbox": [
+    86.2,
+    22.0,
+    86.4,
+    22.2
+   ],
+   "workings": 1,
+   "working_ha": 15.3,
+   "why": "only 15.3 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "od-431-111",
+   "name": "Odisha tile 431/111",
+   "state": "Odisha",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": null,
+   "note": "3 mapped working(s), 44.7 ha, from OpenStreetMap",
+   "bbox": [
+    86.2,
+    22.2,
+    86.4,
+    22.4
+   ],
+   "workings": 3,
+   "working_ha": 44.7,
+   "why": "only 44.7 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "od-431-112",
+   "name": "Odisha tile 431/112",
+   "state": "Odisha",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": "clay",
+   "note": "2 mapped working(s), 4.7 ha, from OpenStreetMap",
+   "bbox": [
+    86.2,
+    22.4,
+    86.4,
+    22.6
+   ],
+   "workings": 2,
+   "working_ha": 4.7,
+   "why": "only 4.7 ha of mapped working, below 60.0"
+  },
+  {
+   "key": "od-434-112",
+   "name": "Odisha tile 434/112",
+   "state": "Odisha",
+   "state_is_approximate": true,
+   "district": null,
+   "mineral": null,
+   "note": "1 mapped working(s), 7.3 ha, from OpenStreetMap",
+   "bbox": [
+    86.8,
+    22.4,
+    87.0,
+    22.6
+   ],
+   "workings": 1,
+   "working_ha": 7.3,
+   "why": "only 7.3 ha of mapped working, below 60.0"
+  }
+ ]
+}

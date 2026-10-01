@@ -43,6 +43,43 @@ COLLECTION = "sentinel-2-l2a"
 # read as an NDVI collapse, which is the same signature as new bare ground.
 MAX_CLOUD_PCT = 10.0
 
+# How far NDVI has to fall, after the scene-wide shift is removed, before a
+# pixel counts as changed.
+#
+# WHERE THIS NUMBER COMES FROM. `data/calibrate.py` measures it on real
+# scenes, using the only control that needs no labelling: ground in the SAME
+# scene that carries no mapped mine outline, through the identical dates,
+# normalisation and threshold. It reports, per threshold, how much more often
+# a pixel trips on a mapped working than off one. Run it before changing this,
+# and record what it said.
+#
+# WHAT IT ACTUALLY SAID, measured 2026-09-29 over a 2022/23 -> 2025/26 dry
+# season pair, five AOIs, of which only Talcher and Joda had a control worth
+# trusting (see calibrate.py for why the other three were set aside):
+#
+#       threshold   worst separation   worst off-working density
+#          -0.20          1.2x                  2.67%
+#          -0.25          1.7x                  1.49%
+#          -0.30          1.8x                  1.06%
+#          -0.35          1.2x                  0.85%
+#
+# Separation peaks across -0.20 to -0.30 and falls away either side, and
+# -0.25 sits inside that band. That is the basis for the number, and it is a
+# very different statement from "it is what the code does".
+#
+# IT IS ALSO NOT A FLATTERING RESULT, which is the point of having measured
+# it. 1.7x to 2.4x is weak discrimination -- roughly 3% of mapped workings
+# trip the threshold against 1.2-1.5% of everything else. The synthetic
+# validation in detect_change.py recovers planted pits almost perfectly and
+# says nothing about this, because synthetic pixels contain no cropping, no
+# harvest, no haul roads and no monsoon. Treat a single detection as a reason
+# to look, never as a finding on its own.
+#
+# The control is biased one way and the bias is worth stating: OSM outlines
+# are not a complete inventory, so genuinely worked ground that nobody mapped
+# lands in the control. The separation above is therefore a FLOOR.
+DEFAULT_THRESHOLD = -0.25
+
 
 class ImageryUnavailable(RuntimeError):
     """No usable scene pair. Callers fall back rather than fabricate."""
@@ -229,7 +266,7 @@ def ndvi_difference(bbox, early_window, late_window, max_cloud=MAX_CLOUD_PCT):
     }
 
 
-def summarise(diff, threshold=-0.25):
+def summarise(diff, threshold=DEFAULT_THRESHOLD):
     """Counts only — vectorisation belongs to the detector, not the fetcher."""
     import numpy as np
     c = diff["corrected"]

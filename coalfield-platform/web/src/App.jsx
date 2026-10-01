@@ -1,4 +1,6 @@
-import { useEffect, useState, useCallback, useRef } from 'react'
+import { useEffect, useState, useCallback, useRef, useMemo } from 'react'
+
+import { claims, logout, isAuthenticated } from './auth'
 import MapView, { IMAGERY, AVAILABLE_IMAGERY } from './MapView'
 import Legend from './Legend'
 import StreetView from './StreetView'
@@ -7,17 +9,52 @@ import ProspectPanel from './ProspectPanel'
 import Dashboard from './Dashboard'
 import Worklist from './Worklist'
 import RealData from './RealData'
+import Cases from './Cases'
+import ReviewQueue from './ReviewQueue'
 import { api, fmtNum } from './api'
 import { showCauseNotice } from './reports'
 
 // Role-based views. Field and area officers are scoped to their jurisdiction;
 // the executive sees the whole coalfield. Subsidence and eco-sensitive layers
 // are restricted, because they carry information about people's houses.
-const ROLES = [
-  { key: 'field_officer', label: 'Field Officer', districtId: 3, sensitive: false },
-  { key: 'area_officer',  label: 'Area Officer',  districtId: 3, sensitive: true },
-  { key: 'executive',     label: 'Executive',     districtId: null, sensitive: true },
-]
+//
+// THIS USED TO BE A DROP-DOWN. An officer picked their own role, and the API
+// served every district to whoever asked; the limits were a filter on the
+// screen. Now the role arrives in a signed token, the gateway verifies it,
+// and the database enforces it -- so what is below is a LABEL for what the
+// server has already decided, not a control. Editing any of it changes what
+// this browser draws and nothing about what it is served.
+const ROLE_LABELS = {
+  field_officer: 'Field Officer',
+  area_officer: 'Area Officer',
+  executive: 'Executive',
+  dept_admin: 'Department Admin',
+  auditor: 'Auditor',
+}
+
+function roleFromClaims(c) {
+  // No token means the preview server, which has no identity at all and
+  // serves every district (its /health says "auth": "disabled", which is what
+  // let main.jsx mount this without a sign-in). Showing a restricted role here
+  // would hide layers the server is perfectly willing to send -- the UI would
+  // be inventing a limit that does not exist.
+  if (!c) {
+    return { key: 'preview', label: 'Preview — no sign-in',
+             user: '', districtId: null, sensitive: true }
+  }
+  const key = Object.keys(ROLE_LABELS).find(
+    (r) => (c.realm_access?.roles || []).includes(r)) || 'field_officer'
+  const first = String(c.mw_districts || '').split(',').map(d => d.trim()).filter(Boolean)[0]
+  return {
+    key,
+    label: ROLE_LABELS[key] || key,
+    user: c.preferred_username || '',
+    // 'all' scope means no district lock. Anything else is locked to the
+    // districts the token names.
+    districtId: c.mw_scope === 'all' ? null : (first ? Number(first) : null),
+    sensitive: String(c.mw_sensitive) === 'true',
+  }
+}
 
 const LAYER_DEFS = [
   { key: 'mines',         label: 'Mine lease boundaries', swatch: '#0f766e' },
@@ -81,7 +118,9 @@ function Fold({ title, count, open, onToggle, children }) {
 }
 
 export default function App() {
-  const [role, setRole] = useState(ROLES[2])
+  // Recomputed rather than stored: the token is the only source, and a
+  // useState here would let a stale role outlive a refresh or a sign-out.
+  const role = useMemo(() => roleFromClaims(claims()), [])
   const [districts, setDistricts] = useState([])
   const [states, setStates] = useState([])
   const [minerals, setMinerals] = useState([])
@@ -579,6 +618,14 @@ export default function App() {
             <button className={view === 'work' ? 'on' : ''} onClick={() => setView('work')}>
               Worklist
             </button>
+            <button className={view === 'queue' ? 'on' : ''}
+                    onClick={() => setView('queue')}>
+              Queue
+            </button>
+            <button className={view === 'cases' ? 'on' : ''}
+                    onClick={() => setView('cases')}>
+              Cases
+            </button>
             <button className={view === 'real' ? 'on' : ''}
                     onClick={() => setView('real')}>
               Real data
@@ -593,13 +640,17 @@ export default function App() {
               is switched rarely, so it moves into the drawer and the name
               stays on screen. */}
           {!isPhone && (
-            <select
-              className="role"
-              value={role.key}
-              onChange={(e) => setRole(ROLES.find((r) => r.key === e.target.value))}
-            >
-              {ROLES.map((r) => <option key={r.key} value={r.key}>{r.label}</option>)}
-            </select>
+            <div className="who">
+              <span className="role" title={role.user ? `Signed in as ${role.user}` : role.label}>
+                {role.label}
+              </span>
+              {/* Nothing to sign out of when no token was ever issued; the
+                  button would bounce the preview user to a Keycloak that is
+                  not running. */}
+              {isAuthenticated() && (
+                <button className="signout" onClick={logout}>Sign out</button>
+              )}
+            </div>
           )}
         </div>
       </header>
@@ -609,17 +660,24 @@ export default function App() {
         <aside className={`sidebar ${navOpen ? 'open' : ''}`}>
           {isPhone && (
             <section>
-              <h3>Viewing as</h3>
-              <select
-                value={role.key}
-                onChange={(e) => setRole(ROLES.find((r) => r.key === e.target.value))}
-              >
-                {ROLES.map((r) => <option key={r.key} value={r.key}>{r.label}</option>)}
-              </select>
+              <h3>{isAuthenticated() ? 'Signed in as' : 'Access'}</h3>
+              <p className="who-line">{role.user
+                ? <><strong>{role.user}</strong> — {role.label}</>
+                : <strong>{role.label}</strong>}</p>
               <p className="hint">
-                Role decides jurisdiction and whether subsidence and
-                eco-sensitive layers are visible at all.
+                {role.districtId
+                  ? `Jurisdiction: district ${role.districtId}. `
+                  : 'Jurisdiction: all districts. '}
+                {role.sensitive
+                  ? 'Cleared for subsidence and eco-sensitive layers.'
+                  : 'Subsidence and eco-sensitive layers are withheld.'}
+                {' '}{isAuthenticated()
+                  ? 'This comes from your sign-in and is enforced by the server.'
+                  : 'The preview server has no sign-in and applies no limits.'}
               </p>
+              {isAuthenticated() && (
+                <button className="signout" onClick={logout}>Sign out</button>
+              )}
             </section>
           )}
 
@@ -986,6 +1044,19 @@ export default function App() {
               Scan asks what is under any ground you click — resource, drilling
               confidence, and what legally stands in the way.
             </p>
+            {/* This sits two controls below "Real Sentinel-2 change (live
+                archive)", which genuinely reads the open satellite archive.
+                Without saying so, the two look equally real. The arithmetic
+                here is real and the boreholes under it are not, and that is
+                the distinction the rest of this platform is careful about. */}
+            <p className="hint disclaimer">
+              <b>The boreholes are synthetic.</b> The scoring, the influence
+              areas and the refusal to estimate on undrilled ground are all
+              real arithmetic — but they run over 362 invented boreholes, not
+              a Directorate's exploration data. Nothing here is a resource
+              statement. The satellite change detection above, and the Real
+              data tab, are the parts that touch real ground.
+            </p>
           </section>
 
           <section>
@@ -1070,6 +1141,10 @@ export default function App() {
               onOpenMine={(id) => { setSelectedId(id); setView('map') }}
               onDraft={(ground, mineId) => draftNoticeByGround(ground, mineId)}
             />
+          ) : view === 'queue' ? (
+            <ReviewQueue onOpenedCase={() => setView('cases')} />
+          ) : view === 'cases' ? (
+            <Cases />
           ) : view === 'real' ? (
             <RealData onFly={(c) => { setFlyZoom(14); setFlyTo(c); setView('map') }} />
           ) : view === 'map' ? (

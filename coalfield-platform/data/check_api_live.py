@@ -27,6 +27,9 @@ import urllib.error
 import urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "data"))
+
+import tlsopt                                              # noqa: E402
 
 # Endpoints that need arguments to mean anything.
 ARGS = {
@@ -158,17 +161,90 @@ EXPECT.update({
 EXPECT.update({k: (lambda d: _n(d) > 0) for k in NON_EMPTY})
 
 
+
+# How many mines the SEED carries, so a scoped deployment can be told apart
+# from a broken one. Counted from the seed file rather than assumed: "99 of
+# 140" is a scope, "99 of 99" is not, and a hardcoded 140 would go stale.
+def _seed_mine_count():
+    try:
+        sql = (ROOT / "db" / "02_seed.sql").read_text(encoding="utf-8")
+        return sql.count("INSERT INTO mine_master.mine (")
+    except OSError:
+        return 0
+
+
+def _scope_of(base):
+    """/health's states_in_scope, or None on a backend that does not report it."""
+    try:
+        with open_url(base + "/health", 30) as r:
+            h = json.loads(r.read())
+    except Exception:                                      # noqa: BLE001
+        return None
+    s = (h or {}).get("states_in_scope") or {}
+    if not s.get("states"):
+        return None
+    seed_mines = _seed_mine_count()
+    return {"states": s["states"], "mines": s.get("mines") or 0,
+            "seed_mines": seed_mines,
+            "narrowed": bool(seed_mines and (s.get("mines") or 0) < seed_mines)}
+
+
 def routes_from_preview():
     src = (ROOT / "data" / "preview_server.py").read_text(encoding="utf-8")
     return sorted(set(re.findall(r'f"\{B\}(/[^"]*)": A\.', src)))
+
+
+# Set once in main(). Every urlopen below goes through open_url, so the token
+# is attached in one place rather than at each of the five call sites -- four
+# of which are the panorama checks, and one of those is a traversal attempt
+# that has to carry the same identity as the request it is imitating.
+TOKEN = ""
+
+
+
+def open_url(url, timeout):
+    req = urllib.request.Request(url)
+    if TOKEN:
+        req.add_header("Authorization", f"Bearer {TOKEN}")
+    if SSL_CONTEXT is not None:
+        return urllib.request.urlopen(req, timeout=timeout,
+                                      context=SSL_CONTEXT)
+    return urllib.request.urlopen(req, timeout=timeout)
 
 
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--base", default="http://127.0.0.1:8000")
     ap.add_argument("--timeout", type=int, default=180)
+    tlsopt.add_arguments(ap)
+    ap.add_argument("--token", default="",
+                    help="bearer token, for a base that goes through the gateway")
     args = ap.parse_args()
+    global TOKEN, SSL_CONTEXT
+    TOKEN = args.token
+    SSL_CONTEXT = tlsopt.context(args)
     base = args.base.rstrip("/") + "/api/v1"
+
+    # A deployment can be scoped to fewer states than the seed carries
+    # (MINEWATCH_STATES; see preview_server.scope_seed). The planted counts
+    # below were written against all three, so against a scoped deployment
+    # they are upper bounds, not equalities -- a planted case in a state that
+    # was deliberately left out is absent for a good reason.
+    #
+    # The check does NOT become vacuous: an endpoint must still return more
+    # than zero rows, which is the failure this file exists to catch. Only the
+    # exact number is relaxed, and only when /health says the scope is
+    # narrower than the seed.
+    scope = _scope_of(base)
+    if scope and scope["narrowed"]:
+        print(f"  scoped deployment: {', '.join(scope['states'])} "
+              f"({scope['mines']} of {scope['seed_mines']} mines) - planted "
+              f"counts are treated as upper bounds\n")
+        for k, n in PLANTED.items():
+            EXPECT[k] = (lambda n: lambda d: 0 < _n(d) <= n)(n)
+        FIXED["/ref/states"] = len(scope["states"])
+        for k, n in FIXED.items():
+            EXPECT[k] = (lambda n: lambda d: 0 < _n(d) <= n)(n)
 
     targets = [r + ARGS.get(r, "") for r in routes_from_preview()] + EXTRA
     print(f"  {len(targets)} endpoints against {base}\n")
@@ -180,7 +256,7 @@ def main() -> int:
         url = base + t
         started = time.monotonic()
         try:
-            with urllib.request.urlopen(url, timeout=args.timeout) as r:
+            with open_url(url, timeout=args.timeout) as r:
                 body = json.loads(r.read())
         except urllib.error.HTTPError as e:
             timings.append((time.monotonic() - started, t))
@@ -220,20 +296,20 @@ def main() -> int:
     # fails to hand over is a viewer that opens onto a black box. Fetch one
     # for real, and prove a name that climbs out of the folder is refused.
     try:
-        with urllib.request.urlopen(base + "/streetview/panoramas.geojson",
-                                    timeout=args.timeout) as r:
+        with open_url(base + "/streetview/panoramas.geojson",
+                      timeout=args.timeout) as r:
             feats = json.loads(r.read()).get("features", [])
         if not feats:
             raise ValueError("catalogue is empty, so no picture could be fetched")
         url = base + "/streetview/image/" + feats[0]["properties"]["file"]
-        with urllib.request.urlopen(url, timeout=args.timeout) as r:
+        with open_url(url, timeout=args.timeout) as r:
             ctype = r.headers.get("Content-Type", "")
             head = r.read(3)
         if not ctype.startswith("image/") or head[:2] != b"\xff\xd8":
             raise ValueError(f"served {ctype!r}, starting {head!r} - not a JPEG")
         try:
-            urllib.request.urlopen(base + "/streetview/image/..%2F..%2Fdb%2F02_seed.sql",
-                                   timeout=args.timeout)
+            open_url(base + "/streetview/image/..%2F..%2Fdb%2F02_seed.sql",
+                     timeout=args.timeout)
             raise ValueError("a path climbing out of data/panoramas was served")
         except urllib.error.HTTPError as e:
             if e.code != 404:

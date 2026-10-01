@@ -43,6 +43,27 @@ GeoServer WMS, so skipping it leaves the offline mode blank.
 | WFS capabilities | http://localhost:8080/geoserver/minewatch/wfs?service=WFS&version=2.0.0&request=GetCapabilities |
 | PostGIS | `localhost:5432` — `coal` / `coal` / `coalwatch` (the name docker-compose.yml and the GeoServer script use; CI's own service container calls it `minewatch`) |
 
+### Signing in
+
+The full stack requires a login. Keycloak issues the token, Kong verifies it at
+the gateway, and PostgreSQL row-level security enforces what it says, so what an
+officer sees is decided by the server and not by the browser.
+
+| Username | Password | Sees |
+|---|---|---|
+| `field.officer` | `field` | district 3 only, no subsidence or eco-sensitive layers |
+| `area.officer` | `area` | district 3, including sensitive layers |
+| `executive` | `exec` | every district, every layer |
+
+| Surface | URL |
+|---|---|
+| Keycloak | http://localhost:8081 (`admin` / `admin`) |
+| Gateway (Kong proxy) | http://localhost:8002 |
+
+The preview server has no identity at all: it reports `"auth": "disabled"` on
+`/api/v1/health`, and the portal then loads straight into the map with full
+scope instead of showing a sign-in screen nobody could pass.
+
 Frontend development with hot reload:
 
 ```bash
@@ -381,18 +402,36 @@ the band it does not exceed**, the reading of "exceeding X but not exceeding
 Y" in the coal notifications. Both backends use it, and `check_api_parity.py`
 fails on any SQL band lookup that does not.
 
-**Still NOT verified anywhere:**
-- The Docker images and `docker-compose.yml` as a whole. The API image was
-  broken until phase 0: it copied 2 of the 8 API modules and could not start.
-  Fixed, and `data/check_dockerfile.py` now proves the image contents.
-- GeoServer layer registration, styling and WMS rendering
-- The offline base map, which is served by GeoServer
-- That the PostGIS backend's responses have the same shapes as the preview
-  server's (`data/contract.py check --base`)
+**Verified by running the whole stack** (30 Sep 2026, `docker compose up -d
+--build`, all six containers healthy). These four were the long-standing
+"not verified anywhere" list, and running them found four real defects:
 
-All four are covered by CI jobs added in phase 0 (`stack`, and a contract step
-in `postgis`) that have **not yet run**: the workflow runs on pushes to `main`
-and on pull requests, not on branch pushes.
+- **The Docker images and `docker-compose.yml` as a whole.** All six services
+  build and come up healthy: PostGIS loads schema, seed, change detection,
+  security policies and enforcement; the API answers; Kong proxies; the portal
+  serves.
+- **GeoServer layer registration, styling and WMS rendering.** 8 layers
+  published, 4 styles installed, all 8 confirmed in WFS capabilities, and
+  GetMap returns real styled geometry.
+- **The offline base map.** Renders in the portal from GeoServer, with no
+  external tiles.
+- **PostGIS response shapes.** `contract.py check --base --token` passes: 91
+  routes, 84 response shapes, zero drift. `check_api_live.py` answers all 83
+  endpoints both directly and through the gateway, and `check_security.py`
+  passes its 26 checks against the real database.
+
+**What running it actually found:**
+
+| Defect | Why nothing caught it |
+|---|---|
+| Every `.sh` in the repo had **CRLF line endings** and no execute bit, so `./geoserver/init-geoserver.sh` — documented as "not optional" — died on `set -euo pipefail` with *invalid option name*. It had never run. | No check executes a shell script. |
+| `spatial.v_pit_beyond_boundary` did not expose **`pct_beyond`**, so the PostGIS worklist rendered *"—% of it outside the line"* where the preview server showed 79.7%. The notice quotes that figure. | `check_api_parity.py` proves every column the API *names* exists; it cannot see a column the API *needs and never asks for*. |
+| The preview server's worklist called `proximity({"intersecting": ...})` while the function reads **`only_encroaching`**, so the filter silently did nothing and **31 mines that merely sit near a protected area were listed as encroaching on one** — each with a *Draft notice* button. PostGIS filtered correctly and reported 38; the demo showed 69. | A silently-ignored keyword argument. Only running both backends against the same data exposes it. |
+| Kong runs `KONG_DATABASE=off` with no declarative config, so after `docker compose up` it proxies **nothing** until `data/configure_gateway.py` runs. That step was not in the bring-up instructions. | The gateway check was only ever run `--static-only`, which validates the YAML rather than what Kong loaded. |
+
+All four are fixed. The two worklist defects are the ones that mattered: both
+put a wrong number in front of an officer, and neither was reachable without
+standing the two backends up side by side.
 
 ---
 
@@ -828,6 +867,117 @@ wrong one. Coverage is now reported on every row.
 ```bash
 pip install pystac-client rasterio pyproj
 python data/detect_real.py --years 5
+```
+
+### Where real Telangana and Odisha boundaries come from
+
+Researched 30 Sep 2026. Four routes exist and they are not equivalent:
+
+| Route | What it gives | Access |
+|---|---|---|
+| **i3MS** (Odisha), `i3ms.odishaminerals.gov.in` | The authoritative register: lease extents, **GPS coordinates of boundary pillars**, mining plan and clearance orders | **Login only.** Lessees and officers have consoles; there is no public export. |
+| **DMG Telangana**, `mines.telangana.gov.in` | The Telangana lease register | **Login only** for boundaries; lease *lists* are published. |
+| **PARIVESH / forestsclearance.nic.in** | A real `Boundary of Mining Lease.kml` attached to every forest-diversion proposal, submitted by the lessee to MoEFCC | **Public, no auth.** Verified: a live KML downloads at 24 KB and parses to 7 polygons. Finding the right proposal is the work — file references are opaque ids. |
+| **OpenStreetMap** via `data/fetch_osm.py` | 589 mapped workings across the two states, 45,000 ha | Public and bulk. **Not lease boundaries** — volunteer tracings of visible workings. |
+
+**The authoritative registers are behind logins, and that is not a problem this
+repository can code around.** A Directorate export is the intended input and
+`data/ingest_leases.py` is the path it arrives through.
+
+What changed is the format. Nothing in Indian mining administration emits
+GeoJSON; it emits **KML** — PARIVESH's own SOP for proponents is written
+around drawing the lease in Google Earth Pro. So `data/kml.py` reads KML and
+KMZ, and the importer takes either:
+
+```bash
+python data/ingest_leases.py --features BoundaryOfMiningLease.kml \
+    --placemark "Mining Lease" --source "Telangana DGM" --authoritative \
+    --map lease_id=LEASE_NO,lessee=LESSEE_NM,...
+```
+
+`--placemark` is not optional in practice. A forest-clearance KML is a **land
+use plan, not a lease**: the file verified above holds the lease boundary
+*and* the overburden dump, the crusher pad, the topsoil stack, the mineral
+stack and the safety zone. Importing it whole would invent six overlapping
+leases per mine.
+
+### Real ground, chosen from where mining actually is
+
+`data/detect_real.py` used to carry five AOIs typed by hand, and the
+calibration showed what that costs: Mangampet contained **no** mapped workings
+and Ib Valley exactly one. Two of five windows were pointed at nothing.
+
+`data/aoi_plan.py` derives the windows from the 589 mapped workings instead —
+clustering them into tiles that fit inside a single MGRS scene, and dropping
+tiles below a working-area floor:
+
+```bash
+python data/aoi_plan.py --state Telangana --state Odisha    # 89 tiles worth a scene
+python data/detect_real.py --aoi-file data/aoi_plan.json --years 3
+python data/detect_real_sites.py --change data/real_change.json
+```
+
+Run over the eight largest tiles, that produced **33 findings on 14 named
+workings** — Ananta, Balaram, Lingaraj, Ramagundam II and III, Adriyala,
+TISCO — with both scene identifiers published on every row, against the
+previous 26 from two AOIs.
+
+**One caveat, stated on every AOI.** The state extents are *rectangles*, not
+administrative boundaries: the Odisha box reaches into Chhattisgarh, so
+Kusmunda (Korba) and Gare Palma (Raigarh) appear under Odisha. Every AOI
+carries `state_is_approximate: true`. Fixing it needs admin boundaries, which
+this repository does not carry.
+
+### How well it actually separates mining from everything else
+
+`data/calibrate.py` answers the question an operator's counsel asks first:
+*who chose that threshold, and why.* There is no labelled ground truth for
+Indian mining leases, so it uses the only control that needs no labelling —
+**the rest of the same scene**. Ground carrying a mapped mine outline and
+ground carrying none go through identical dates, identical normalisation and
+an identical threshold, so anything detected off the workings is what the
+method produces where nothing is being dug.
+
+Measured 29 Sep 2026, five AOIs, 2022/23 → 2025/26 dry-season pair:
+
+| AOI | mapped workings | on-working | off-working | separation at −0.25 |
+|---|---|---|---|---|
+| Talcher | 7 | 3.02% | 1.24% | **2.4×** |
+| Joda–Barbil | 21 | 2.52% | 1.49% | **1.7×** |
+| Ramagundam | 2 | 2.59% | 13.44% | *control saturated* |
+| Ib Valley | 1 | 0.00% | 0.74% | *nothing happening* |
+| Mangampet | 0 | — | — | *no mapped workings* |
+
+**Three of the five cannot be interpreted, and saying so is the point.**
+Ramagundam sits in the irrigated Godavari valley, where 13% of non-working
+ground trips the threshold — that is cropping, not excavation, and a control
+that noisy is not a control. Ib Valley's single mapped polygon was dormant
+across the window, which is a true observation and a useless calibration
+point. Mangampet has no OSM outlines at all. Reporting their near-zero ratios
+as "the detector does not work" would be a wrong conclusion drawn from a bad
+control, so `calibrate.py` names them and sets them aside instead.
+
+Across the two that can be trusted, separation peaks over −0.20 to −0.30 and
+falls away either side. **−0.25 sits inside that band**, which is the basis for
+the number.
+
+It is also not a flattering result, and that is why it is worth having. **1.7×
+to 2.4× is weak discrimination.** The synthetic validation in
+`detect_change.py` recovers planted pits almost perfectly and says nothing
+about this, because generated pixels contain no cropping, no harvest, no haul
+roads and no monsoon. A detection here is a reason to look, never a finding on
+its own — which is exactly why `data/monitor.py` writes a review queue rather
+than opening cases, and why `detect_leases.py` will not phrase anything as a
+breach without a sanctioned boundary behind it.
+
+One bias runs one way and is worth stating: OSM outlines are not a complete
+inventory, so genuinely worked ground that nobody mapped falls in the control.
+The separations above are therefore a **floor**, not a best estimate.
+
+```bash
+python data/calibrate.py                 # the measurement (needs the network)
+python data/calibrate.py --from data/calibration.json   # re-read it, no refetch
+python data/check_calibration.py         # the arithmetic, against a known answer
 ```
 
 ---
@@ -1349,6 +1499,67 @@ carries `created_by`/`updated_by`/timestamps.
 
 ---
 
+## Document binaries, OCR, and the things deliberately not built
+
+`documents.document` has carried an `object_key` and an `ocr_status` since the
+first schema, and **nothing read either**. The platform held document
+metadata, page text and extracted fields, and not one byte of any actual PDF:
+an officer could search a mine plan and not open it.
+
+**Object storage** is now `api/objectstore.py`, behind
+`GET /api/v1/documents/{id}/file`. It does *not* pick a vendor — that is an
+open decision (MinIO's AGPL versus an Apache-2.0 alternative, owned by
+architecture + compliance), and writing `import minio` would settle by default
+a licensing question somebody is being paid to answer. There are two backends,
+selected by one config value:
+
+```bash
+MINEWATCH_OBJECT_STORE=file:///var/lib/minewatch/objects
+MINEWATCH_OBJECT_STORE=s3://bucket?endpoint=https://minio.internal&region=in-1
+```
+
+The s3 backend speaks the plain S3 API, so MinIO, Ceph RGW, Garage, R2 and S3
+itself all work, and `boto3` is imported lazily so a filesystem deployment
+never carries an AWS SDK. `data/check_objectstore.py` fails if a vendor import
+ever appears — it reads the imports from the AST, not the text.
+
+**An object key is untrusted input**, and this is the only place in the
+platform where a caller-supplied string becomes a filesystem path.
+`validate_key()` refuses traversal, absolute paths, backslashes, nulls, empty
+segments and over-long keys, and `_resolve()` re-checks containment *after*
+resolution so a symlink planted inside the root cannot point out of it. Keys
+are rejected, never sanitised: a key that had to be cleaned up came from
+somewhere unexpected, and quietly rewriting it turns a bug into a file in the
+wrong place.
+
+**OCR** is `api/ocr.py`: an engine registry, a confidence floor, and a runner
+that carries the engine name and confidence into the database so a reviewer
+can see what read a page and how sure it was. **No engine ships with it.**
+Tesseract, PaddleOCR and the cloud APIs answer different questions — Telugu
+and Devanagari support, licensing, whether page images may leave the
+Department's network at all — and none of that is settled.
+
+With no engine installed it reports exactly that and changes nothing. That
+matters more than it looks: `api/extraction.py` pulls royalty figures and
+lease areas out of page text, and a plausible hallucinated tonnage flowing
+into a royalty demand is the worst failure this platform could have. A page
+that cannot be read stays NULL, stays `ocr_required`, and stays *visibly*
+unsearchable. `GET /api/v1/storage/status` reports both the store and the OCR
+engine, so "search finds nothing" always has a stated cause.
+
+### What was deliberately not built
+
+| | Why not |
+|---|---|
+| **Kafka** | Nothing here produces a stream. `data/monitor.py` reacts to a Sentinel-2 pass every few days, and `watch.py` measured 12 usable optical scenes in 90 days over Talcher. A broker would be infrastructure for a load that does not exist, and one more thing to run in a Department data centre. |
+| **OpenSearch** | `idx_page_fts` already serves document search from Postgres at this corpus size. A second search engine means a second copy of the text and a reindex path that can silently fall behind — the failure this repository has already paid for once with stale view columns. |
+| **An AI/ML service** | Argued against on the record. `detect_change.py` chooses index differencing precisely because an officer can be shown the two scenes, the threshold and the polygon and can disagree with any of them; a segmentation network would score better on a benchmark and could not be interrogated in a hearing. D7 makes the same point from the measurement side. Adding one now would contradict a documented decision, not fill a gap. |
+
+Each of these is a decision that can be revisited with a reason. None of them
+is blocked on code.
+
+---
+
 ## Known deviations from a production build
 
 Both are conscious. Neither should drift into a delivery baseline by accident.
@@ -1358,8 +1569,38 @@ Both are conscious. Neither should drift into a delivery baseline by accident.
 | FastAPI (Python) | Whatever the delivery stack specifies | The demonstrated stack is PostGIS/GeoServer/OpenLayers/React; the API language is not on screen. Python is fast to build in and the AI/ML path is Python anyway. |
 | Hand-rolled CSS charts | Apache Superset | Keeps the offline mode working and the bundle small. Superset is the production answer for configurable dashboards. |
 
-Not implemented here: Keycloak (RBAC is simulated client-side), object storage
-for document binaries (metadata only), Kafka, OpenSearch, and any AI/ML service.
-Automated satellite change detection over the pit polygons is the obvious next
-capability and needs none of the above — see the change-detection approach in
-`../gis/OPEN_SOURCE_DELIVERY_PLAN.md` §2.4, which runs on CPU with no model.
+Not implemented here: Keycloak (RBAC is simulated client-side), and — by
+decision rather than omission — Kafka, OpenSearch and any AI/ML service. See
+*Document binaries, OCR, and the things deliberately not built* below.
+
+Automated change detection against a lease boundary now exists and needs none
+of the above: `data/ingest_leases.py` loads a Directorate's sanctioned extents,
+`data/detect_leases.py` runs real Sentinel-2 NDVI differencing and splits the
+change on that boundary, and `data/monitor.py` closes the loop — new scene,
+re-examine, queue for an officer. It runs on CPU with no model, per
+`gis/OPEN_SOURCE_DELIVERY_PLAN.md` §2.4 — a bid document held outside
+this repository (DECISIONS.md D6).
+
+**What is still missing to run this for real is the register itself.** Nobody
+has supplied sanctioned lease extents, so there is nothing authoritative to
+measure against, and the detector says so rather than substituting an OSM
+outline: on a register not marked `--authoritative` it reports change beyond
+the *mapped outline* and refuses to phrase it as a breach.
+
+The enforcement write side is real: cases carry evidence frozen at open, a
+transition table enforced in both `api/cases.py` and `db/05_enforcement.sql`,
+and a hash-chained audit log that `data/check_cases.py` actively tries to
+forge. The portal carries it: **Open case** on any worklist row raises one with that
+finding's figures frozen into it, and the **Cases** tab shows each case's
+evidence, its history with the actor on every step, and only the next steps the
+rules actually allow — the buttons are built from `GET
+/enforcement/transitions`, not from a list copied into the frontend, so a rule
+changed in `api/cases.py` and `db/05_enforcement.sql` cannot leave a stale
+button behind. The audit chain's status is in the header, and a broken one is
+the loudest thing on the page.
+
+One thing it does not have: on the preview server the actor is whatever the
+request claims, because that backend has no identity at all. The PostGIS
+backend takes the actor from the validated token instead, and both report
+`actor_is_unverified` — the portal marks every such name *(claimed)* rather
+than presenting it as an identity.

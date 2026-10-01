@@ -18,14 +18,25 @@
 set -euo pipefail
 
 GS="${GS:-http://localhost:8080/geoserver}"
-AUTH="${AUTH:-admin:geoserver}"
+# Built from the same variables docker-compose.yml passes GeoServer, so a
+# changed admin password does not leave this script hanging on a retry
+# loop against a credential nobody uses any more. AUTH still overrides
+# both, for a deployment that keeps its GeoServer elsewhere.
+GS_USER="${GEOSERVER_ADMIN_USER:-admin}"
+GS_PASSWORD="${GEOSERVER_ADMIN_PASSWORD:-geoserver}"
+AUTH="${AUTH:-$GS_USER:$GS_PASSWORD}"
 WS="minewatch"
 STORE="minewatch_postgis"
 
 PGHOST="${PGHOST:-postgis}"
-PGDB="${PGDB:-coalwatch}"
-PGUSER="${PGUSER:-coal}"
-PGPASS="${PGPASS:-coal}"
+# The database GeoServer reads through. These fall back to the same compose
+# defaults as everything else, so `docker compose up` then this script still
+# works untouched on a laptop -- but a deployment that changed POSTGRES_*
+# gets a datastore that can actually connect, instead of a 500 on the first
+# layer and a workspace left half-built.
+PGDB="${PGDB:-${POSTGRES_DB:-coalwatch}}"
+PGUSER="${PGUSER:-${POSTGRES_USER:-coal}}"
+PGPASS="${PGPASS:-${POSTGRES_PASSWORD:-coal}}"
 
 fail() { echo "  ERROR: $*" >&2; exit 1; }
 

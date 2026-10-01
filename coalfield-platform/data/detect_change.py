@@ -22,7 +22,8 @@ WHY NO MODEL. Vegetation index differencing is arithmetic on reflectance. An
 officer can be shown the two scenes, the threshold and the resulting polygon,
 and can disagree with any of them. A segmentation network would score better on
 a benchmark and could not be interrogated in a hearing, which is the wrong
-trade for enforcement. See OPEN_SOURCE_DELIVERY_PLAN.md section 2.4.
+trade for enforcement. See OPEN_SOURCE_DELIVERY_PLAN.md section 2.4 -- a
+bid document held outside this repository; see DECISIONS.md D6.
 
     pip install numpy shapely
     python data/detect_change.py

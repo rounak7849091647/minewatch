@@ -14,6 +14,8 @@
  * once.
  */
 
+import { token } from './auth'
+
 const BASE = '/api/v1'
 
 async function get(path, params) {
@@ -23,9 +25,48 @@ async function get(path, params) {
       if (v !== undefined && v !== null && v !== '') url.searchParams.set(k, v)
     })
   }
-  const res = await fetch(url)
+  // Every call carries the officer's token. /api/ is proxied to the gateway,
+  // which refuses anything without one -- and the API sets the token's
+  // jurisdiction claims on the database connection, so what comes back is
+  // already only what this officer may see. There is no client-side filtering
+  // left to forget.
+  const t = token()
+  const res = await fetch(url, t ? { headers: { Authorization: `Bearer ${t}` } } : undefined)
+  if (res.status === 401) {
+    // Distinguishable from a network failure on purpose: a blank map with
+    // "0 mines" is what an expired session used to look like.
+    throw new Error(`401 — your session has expired; sign in again (${url.pathname})`)
+  }
   if (!res.ok) throw new Error(`${res.status} ${res.statusText} — ${url.pathname}`)
   return res.json()
+}
+
+/**
+ * The write side. Kept separate from get() because the failure it has to
+ * handle is different: a refused case transition comes back as a 400 whose
+ * body says WHY in the officer's own terms -- "a case that is closed cannot go
+ * to assigned" -- and throwing a bare "400 Bad Request" would discard the one
+ * thing worth showing them.
+ */
+async function post(path, body) {
+  const t = token()
+  const res = await fetch(new URL(BASE + path, window.location.origin), {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(t ? { Authorization: `Bearer ${t}` } : {}),
+    },
+    body: JSON.stringify(body ?? {}),
+  })
+  let payload = null
+  try { payload = await res.json() } catch { /* a 500 may not carry JSON */ }
+  if (res.status === 401) {
+    throw new Error('401 — your session has expired; sign in again')
+  }
+  if (!res.ok) {
+    throw new Error((payload && payload.detail) || `${res.status} ${res.statusText}`)
+  }
+  return payload
 }
 
 export const api = {
@@ -102,6 +143,17 @@ export const api = {
   changeOutsideLayer: () => get('/spatial/change-outside.geojson'),
   expiring:     (d)  => get('/analytics/expiring', { days: d }),
   clearanceExpiry: (d) => get('/analytics/clearance-expiry', { days: d }),
+
+  cases:        (p)  => get('/enforcement/cases', p),
+  reviewQueue:  (p)  => get('/enforcement/review-queue', p),
+  storageStatus: ()  => get('/storage/status'),
+  calibration:  ()   => get('/detector/calibration'),
+  caseDetail:   (id) => get(`/enforcement/cases/${encodeURIComponent(id)}`),
+  caseTransitions: () => get('/enforcement/transitions'),
+  auditVerify:  ()   => get('/enforcement/audit/verify'),
+  openCase:     (b)  => post('/enforcement/cases', b),
+  advanceCase:  (id, b) =>
+    post(`/enforcement/cases/${encodeURIComponent(id)}/events`, b),
 }
 
 export const fmtNum = (n, d = 0) =>

@@ -786,6 +786,14 @@ SELECT
     ROUND((ST_Area(ST_CollectionExtract(
         ST_Difference(p.geom, ST_Force2D(b.geom)), 3)::geography) / 10000)::numeric, 3)
                                                             AS beyond_ha,
+    -- What share of the pit is outside the line. api/worklist.py states this
+    -- next to the hectares and api/notices.py quotes it in the notice; the
+    -- view did not expose it, so the PostGIS worklist rendered "—% of it
+    -- outside the line" while the preview server showed the real figure.
+    -- Nobody saw it until the two backends were run side by side.
+    ROUND((100.0 * ST_Area(ST_CollectionExtract(
+        ST_Difference(p.geom, ST_Force2D(b.geom)), 3)::geography)
+        / NULLIF(ST_Area(p.geom::geography), 0))::numeric, 1)   AS pct_beyond,
     ST_CollectionExtract(ST_Difference(p.geom, ST_Force2D(b.geom)), 3) AS beyond_geom
 FROM latest p
 JOIN spatial.mine_boundary b ON b.mine_id = p.mine_id AND b.is_current
