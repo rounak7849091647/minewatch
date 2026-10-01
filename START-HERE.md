@@ -36,6 +36,41 @@ python data/configure_gateway.py \
     --kong-admin http://localhost:8003    # also not optional
 ```
 
+### Over TLS
+
+Nothing above terminates TLS — the portal, the gateway, GeoServer and
+Keycloak all speak plain HTTP, and the OIDC flow carries an access token over
+it. On a laptop that is survivable; anywhere else it means the token, every
+query and every lease boundary are readable by anything on the path.
+
+```bash
+./deploy/make-dev-cert.sh
+docker compose -f docker-compose.yml -f docker-compose.tls.yml up -d
+./geoserver/init-geoserver.sh
+python data/configure_gateway.py --keycloak https://localhost:8543 \
+    --kong-admin http://localhost:8003 --ca-bundle deploy/tls/fullchain.pem
+python data/check_tls.py --base https://localhost:8443
+```
+
+| Surface | URL |
+|---|---|
+| Portal | <https://localhost:8443> |
+| Keycloak | <https://localhost:8543> |
+
+`deploy/make-dev-cert.sh` writes a **self-signed** certificate. Browsers will
+warn, and should. For a deployment, do not run it: put a real chain and key at
+`deploy/tls/fullchain.pem` and `deploy/tls/privkey.pem` and change nothing
+else. Both paths are gitignored — a private key in git history is permanent.
+
+Every tool that reaches a running deployment takes `--ca-bundle` (verify
+against your CA) or `--insecure` (the development certificate only). Neither
+is the default.
+
+**Two things TLS here does not cover**, stated rather than implied: traffic
+*between* containers is still plain HTTP inside the compose network, and
+Postgres accepts unencrypted connections. On one host that network is a
+loopback bridge; across hosts it is not.
+
 **Both post-start steps are required.** Kong runs with `KONG_DATABASE=off`
 and no declarative config file, so until `configure_gateway.py` loads the
 routes and the realm's signing key it proxies nothing and every call through

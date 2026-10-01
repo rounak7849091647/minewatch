@@ -44,6 +44,14 @@ coalfield-platform/data/review_queue.json
 coalfield-platform/data/lease_register.json
 coalfield-platform/data/lease_findings.json
 
+# ------------------------------------------------------------------- TLS
+# Certificates and private keys. A private key in git history is permanent,
+# and deploy/make-dev-cert.sh regenerates the development one in a second.
+# The script and the nginx config are the parts worth versioning.
+coalfield-platform/deploy/tls/
+*.pem
+*.key
+
 # --------------------------------------------------------------------- secrets
 .env
 *.env

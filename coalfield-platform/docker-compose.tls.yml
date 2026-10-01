@@ -1,0 +1,69 @@
+# TLS for the whole stack.
+#
+#   ./deploy/make-dev-cert.sh
+#   docker compose -f docker-compose.yml -f docker-compose.tls.yml up -d
+#   python data/check_tls.py --base https://localhost:8443
+#
+# WHY AN OVERLAY AND NOT THE DEFAULT. START-HERE.md promises that
+# `docker compose up -d --build` works on a laptop with nothing else
+# installed, and a stack that refuses to start until somebody generates a
+# certificate breaks that promise. The base file stays plain HTTP; this file
+# turns TLS on, and `data/check_secrets.py --production` fails if a
+# deployment claims to be production without it.
+#
+# WHAT IT COVERS. The portal, the API through the gateway, and GeoServer are
+# all behind nginx on 443. Keycloak terminates its own TLS with the same
+# certificate rather than being proxied: it embeds absolute URLs in its
+# discovery document, so putting it behind a path prefix means teaching it its
+# public base URL, and every tool in data/ that talks to it would need the new
+# path. One service owning its own listener is less to get wrong.
+#
+# WHAT IT DOES NOT COVER, stated rather than implied: traffic BETWEEN
+# containers is still plain HTTP inside the compose network, and Postgres
+# accepts unencrypted connections. On one host that network is a loopback
+# bridge; across hosts it is not, and that is the next piece of work — see
+# "Still plaintext" in the TLS section of README.md.
+
+services:
+  web:
+    volumes:
+      - ./web/nginx-tls.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./deploy/tls:/etc/nginx/tls:ro
+    ports: !override
+      # 8080 would collide with GeoServer's published port, so the HTTP
+      # redirect listener goes on 8081... which Keycloak has. 8880 is free and
+      # exists only to send browsers to HTTPS.
+      - "8880:80"
+      - "8443:443"
+
+  keycloak:
+    # start-dev serves plain HTTP and ignores most TLS settings. `start` with
+    # an explicit hostname is the mode that honours them -- and is what a
+    # production realm runs anyway.
+    command: ["start", "--import-realm", "--optimized=false"]
+    environment:
+      KC_HTTPS_CERTIFICATE_FILE: /opt/keycloak/tls/fullchain.pem
+      KC_HTTPS_CERTIFICATE_KEY_FILE: /opt/keycloak/tls/privkey.pem
+      # The browser is redirected here by the portal, so Keycloak has to know
+      # the URL the browser uses, not the one the container sees.
+      KC_HOSTNAME: ${KEYCLOAK_PUBLIC_URL:-https://localhost:8543}
+      KC_HOSTNAME_STRICT: "false"
+      # Plain HTTP stays enabled on 8080 for the tools in data/ that configure
+      # the gateway and check the realm, which run on this host and not
+      # through a browser. Do NOT publish that port in a deployment.
+      KC_HTTP_ENABLED: "true"
+      KC_PROXY_HEADERS: xforwarded
+    volumes:
+      - ./keycloak:/opt/keycloak/data/import:ro
+      - ./deploy/tls:/opt/keycloak/tls:ro
+    ports: !override
+      - "8081:8080"
+      - "8543:8443"
+
+  api:
+    environment:
+      # The issuer the TOKEN claims, which must match what the browser was
+      # redirected to, or signature verification succeeds and the issuer
+      # check fails -- a 401 that looks like a key problem.
+      OIDC_ISSUER: ${KEYCLOAK_PUBLIC_URL:-https://localhost:8543}/realms/minewatch
+      OIDC_JWKS_URL: http://keycloak:8080/realms/minewatch/protocol/openid-connect/certs

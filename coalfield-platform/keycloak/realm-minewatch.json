@@ -41,11 +41,15 @@
       "serviceAccountsEnabled": false,
       "redirectUris": [
         "http://localhost:5173/*",
-        "http://localhost:8002/*"
+        "http://localhost:8002/*",
+        "https://localhost:8443/*",
+        "https://localhost:8002/*"
       ],
       "webOrigins": [
         "http://localhost:5173",
-        "http://localhost:8002"
+        "http://localhost:8002",
+        "https://localhost:8443",
+        "https://localhost:8002"
       ],
       "attributes": {
         "pkce.code.challenge.method": "S256"

@@ -132,6 +132,14 @@ jobs:
           done
           exit $fail
 
+      - name: TLS is configured, and configured correctly
+        # Checks the wiring without a running stack: TLS 1.2 as the floor, a
+        # PERMANENT redirect from HTTP (a 302 is not cached, so every first
+        # request of every session still leaves over plaintext), HSTS for a
+        # year, and HSTS NOT carrying preload or includeSubDomains — both are
+        # effectively irreversible and are the Department's edge to set.
+        run: python data/check_tls.py
+
       - name: Credentials come from the environment, not the repository
         # Every secret used to be a literal: coal/coal in docker-compose.yml,
         # PASSWORD 'app' in db/04_security.sql, three officer passwords in the

@@ -43,6 +43,9 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
+sys.path.insert(0, str(HERE))
+
+import tlsopt                                              # noqa: E402
 CONTRACT = ROOT / "contract" / "openapi.json"
 sys.path.insert(0, str(HERE))
 import check_api_live as live  # noqa: E402  (its sample arguments and ids)
@@ -196,6 +199,7 @@ def samples(base=None, timeout=180):
 TOKEN = None
 
 
+
 def fetch(base, rel, timeout):
     """
     One request, carrying the bearer token when there is one.
@@ -211,7 +215,11 @@ def fetch(base, rel, timeout):
     req = urllib.request.Request(base.rstrip("/") + "/api/v1" + rel)
     if TOKEN:
         req.add_header("Authorization", f"Bearer {TOKEN}")
-    with urllib.request.urlopen(req, timeout=timeout) as r:
+    opened = (urllib.request.urlopen(req, timeout=timeout,
+                                     context=SSL_CONTEXT)
+              if SSL_CONTEXT is not None
+              else urllib.request.urlopen(req, timeout=timeout))
+    with opened as r:
         ctype = r.headers.get("Content-Type", "")
         body = r.read()
     if "json" not in ctype:
@@ -362,13 +370,15 @@ def main():
         s = sub.add_parser(name)
         s.add_argument("--base", required=(name == "export"))
         s.add_argument("--timeout", type=int, default=180)
+        tlsopt.add_arguments(s)
         s.add_argument("--token", help="bearer token for a secured "
                                        "deployment; without one every route "
                                        "answers 401 and the contract reads "
                                        "as broken")
     args = ap.parse_args()
-    global TOKEN
+    global TOKEN, SSL_CONTEXT
     TOKEN = args.token
+    SSL_CONTEXT = tlsopt.context(args)
     return export(args) if args.cmd == "export" else check(args)
 
 
