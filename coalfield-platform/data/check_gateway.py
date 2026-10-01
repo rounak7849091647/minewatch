@@ -40,6 +40,13 @@ import json
 import sys
 import urllib.error
 import urllib.parse
+import pathlib as _pathlib, sys as _sys
+_sys.path.insert(0, str(_pathlib.Path(__file__).resolve().parent))
+import tlsopt
+
+# Set once in main(); every urlopen below honours it, so a deployment
+# behind TLS with a private CA is reachable with --ca-bundle.
+SSL_CONTEXT = None
 import urllib.request
 from pathlib import Path
 
@@ -134,7 +141,7 @@ def token_for(keycloak, realm, username, password, timeout):
         "username": username,
         "password": password,
     }).encode()
-    with urllib.request.urlopen(urllib.request.Request(url, data=body), timeout=timeout) as r:
+    with urllib.request.urlopen(urllib.request.Request(url, data=body), timeout=timeout, context=SSL_CONTEXT) as r:
         return json.loads(r.read())["access_token"]
 
 
@@ -150,7 +157,7 @@ def call(gateway, path, token=None, timeout=30):
     if token:
         req.add_header("Authorization", f"Bearer {token}")
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        with urllib.request.urlopen(req, timeout=timeout, context=SSL_CONTEXT) as r:
             return r.status, dict(r.headers), r.read().decode(errors="replace")
     except urllib.error.HTTPError as e:
         return e.code, dict(e.headers), e.read().decode(errors="replace")
@@ -165,7 +172,10 @@ def main():
     ap.add_argument("--timeout", type=int, default=30)
     ap.add_argument("--static-only", action="store_true",
                     help="check the realm file only; needs nothing running")
+    tlsopt.add_arguments(ap)
     args = ap.parse_args()
+    global SSL_CONTEXT
+    SSL_CONTEXT = tlsopt.context(args)
 
     print("MineWatch - does login issue the right claims, and does the gateway verify them?\n")
 
@@ -213,7 +223,8 @@ def main():
     # what proves verification is running, not a header we cannot observe.
     try:
         with urllib.request.urlopen(f"{args.kong_admin.rstrip('/')}/plugins",
-                                    timeout=args.timeout) as r:
+                                    timeout=args.timeout,
+                                    context=SSL_CONTEXT) as r:
             plugins = [p["name"] for p in json.loads(r.read()).get("data", [])]
     except Exception as e:                                  # noqa: BLE001
         plugins = []

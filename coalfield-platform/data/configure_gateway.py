@@ -25,11 +25,17 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+import sys as _sys; _sys.path.insert(0, str(ROOT / "data"))
+import tlsopt                                              # noqa: E402
+
+# Set once in main(); every urlopen below honours it, so a deployment
+# behind TLS with a private CA is reachable with --ca-bundle.
+SSL_CONTEXT = None
 TEMPLATE = ROOT / "kong" / "kong.yml"
 
 
 def get_json(url, timeout):
-    with urllib.request.urlopen(url, timeout=timeout) as r:
+    with urllib.request.urlopen(url, timeout=timeout, context=SSL_CONTEXT) as r:
         return json.loads(r.read())
 
 
@@ -42,7 +48,8 @@ def pem(public_key_b64):
 def admin_get(args, path):
     """A list from Kong's admin API. Paged responses are small enough here."""
     with urllib.request.urlopen(args.kong_admin.rstrip("/") + path,
-                                timeout=args.timeout) as r:
+                                timeout=args.timeout,
+                                context=SSL_CONTEXT) as r:
         return json.loads(r.read()).get("data", [])
 
 
@@ -52,7 +59,10 @@ def main():
     ap.add_argument("--realm", default="minewatch")
     ap.add_argument("--kong-admin", default="http://localhost:8003")
     ap.add_argument("--timeout", type=int, default=30)
+    tlsopt.add_arguments(ap)
     args = ap.parse_args()
+    global SSL_CONTEXT
+    SSL_CONTEXT = tlsopt.context(args)
 
     issuer = f"{args.keycloak.rstrip('/')}/realms/{args.realm}"
     print(f"realm   {issuer}")
@@ -80,7 +90,7 @@ def main():
         data=body, method="POST",
         headers={"Content-Type": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=args.timeout) as r:
+        with urllib.request.urlopen(req, timeout=args.timeout, context=SSL_CONTEXT) as r:
             loaded = json.loads(r.read())
     except urllib.error.HTTPError as e:
         print(f"FAILED - Kong refused the configuration: HTTP {e.code}")

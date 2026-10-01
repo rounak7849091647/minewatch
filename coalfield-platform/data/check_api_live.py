@@ -27,6 +27,9 @@ import urllib.error
 import urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "data"))
+
+import tlsopt                                              # noqa: E402
 
 # Endpoints that need arguments to mean anything.
 ARGS = {
@@ -198,10 +201,14 @@ def routes_from_preview():
 TOKEN = ""
 
 
+
 def open_url(url, timeout):
     req = urllib.request.Request(url)
     if TOKEN:
         req.add_header("Authorization", f"Bearer {TOKEN}")
+    if SSL_CONTEXT is not None:
+        return urllib.request.urlopen(req, timeout=timeout,
+                                      context=SSL_CONTEXT)
     return urllib.request.urlopen(req, timeout=timeout)
 
 
@@ -209,11 +216,13 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--base", default="http://127.0.0.1:8000")
     ap.add_argument("--timeout", type=int, default=180)
+    tlsopt.add_arguments(ap)
     ap.add_argument("--token", default="",
                     help="bearer token, for a base that goes through the gateway")
     args = ap.parse_args()
-    global TOKEN
+    global TOKEN, SSL_CONTEXT
     TOKEN = args.token
+    SSL_CONTEXT = tlsopt.context(args)
     base = args.base.rstrip("/") + "/api/v1"
 
     # A deployment can be scoped to fewer states than the seed carries

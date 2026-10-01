@@ -85,15 +85,22 @@ public, so the file was downloadable by anyone until this was found.
 - Treat the bid as **potentially disclosed** for the period it was public.
   That judgement belongs to whoever owns the commercial risk.
 
-**Settled 1 Oct 2026, before the first push of the rebuilt repository.** The
-open question — whether bid strategy documents belong in a code repository at
-all — is answered no. `gis/HANDOFF.md`, `gis/PROJECT_PLAN.md` and
-`gis/OPEN_SOURCE_DELIVERY_PLAN.md` are gitignored and have never entered
-history. They remain on disk and the documents that cite them say where they
-are held.
+**Settled 1 Oct 2026.** The open question — whether bid strategy documents
+belong in a code repository at all — is answered no. `gis/HANDOFF.md`,
+`gis/PROJECT_PLAN.md` and `gis/OPEN_SOURCE_DELIVERY_PLAN.md` are deleted from
+the tree and gitignored, so nothing adds them back. They remain on disk and
+the documents that cite them say where they are held.
 
-Settling it before the first push rather than after is the whole point: a blob
-in history is permanent, and the cost of the earlier mistake was a
+**This removes them going forward; it does not remove them from history.**
+They were committed long before this decision and are still reachable in
+every commit up to it, exactly as the bid PDF is. Scrubbing them needs the
+same `git-filter-repo` rewrite and force-push described above, and that is a
+separate decision with the same cost: every commit hash changes, and anyone
+holding a clone has to re-clone. Whoever owns the commercial risk should
+decide whether the exposure warrants it; until then, treat these three as
+readable by anyone who can read this repository.
+
+The cost of the earlier mistake, for reference, was a
 `git-filter-repo` rewrite, a force-push, every commit hash changed, and a
 `refs/pull/1/head` that still cannot be cleaned without GitHub Support.
 
