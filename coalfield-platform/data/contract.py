@@ -193,8 +193,25 @@ def samples(base=None, timeout=180):
     return out
 
 
+TOKEN = None
+
+
 def fetch(base, rel, timeout):
-    with urllib.request.urlopen(base.rstrip("/") + "/api/v1" + rel, timeout=timeout) as r:
+    """
+    One request, carrying the bearer token when there is one.
+
+    WHY THE TOKEN MATTERS HERE. Without it this tool could only ever check a
+    deployment with authentication switched off, which is no deployment worth
+    checking. Run against the real stack every route returned 401 and the
+    contract was reported as broken -- a scary result that meant only that
+    nobody had signed in. The token is a bearer credential: it is passed on
+    the command line for CI, never logged, and never written into
+    contract/openapi.json.
+    """
+    req = urllib.request.Request(base.rstrip("/") + "/api/v1" + rel)
+    if TOKEN:
+        req.add_header("Authorization", f"Bearer {TOKEN}")
+    with urllib.request.urlopen(req, timeout=timeout) as r:
         ctype = r.headers.get("Content-Type", "")
         body = r.read()
     if "json" not in ctype:
@@ -271,6 +288,7 @@ def check(args):
     if args.base:
         templates = list(frozen["paths"])
         checked, problems = 0, {}
+        unauthorised = []
         for rel in samples(args.base, args.timeout):
             full = "/api/v1" + rel.split("?")[0]
             t = template_for(full, templates)
@@ -283,6 +301,17 @@ def check(args):
                 continue
             try:
                 body = fetch(args.base, rel, args.timeout)
+            except urllib.error.HTTPError as e:
+                # A 401 is not drift. This check takes minutes against a real
+                # stack and a Keycloak access token lasts five, so a long run
+                # expires partway through and every remaining route answers
+                # 401 -- which was reported as "82 drifted", sending the
+                # reader looking for a contract change that never happened.
+                if e.code in (401, 403):
+                    unauthorised.append(rel)
+                else:
+                    problems[rel] = [f"request failed: {e}"]
+                continue
             except Exception as e:                         # noqa: BLE001
                 problems[rel] = [f"request failed: {e}"]
                 continue
@@ -296,6 +325,15 @@ def check(args):
                 # missing key further down is not hidden behind the first
                 # four repeats. The first CI run truncated exactly that way.
                 problems[rel] = sorted({re.sub(r"\[\d+\]", "[]", x) for x in p})
+        if unauthorised:
+            print(f"  FAIL {len(unauthorised)} route(s) answered 401/403 - the "
+                  f"token is missing, invalid, or expired mid-run")
+            print(f"         a Keycloak access token lasts 5 minutes and this "
+                  f"check takes longer; fetch one immediately before running "
+                  f"it, or raise the realm's token lifespan")
+            print(f"         first: {', '.join(unauthorised[:4])}")
+            return 1
+
         # Checking nothing is not a pass. The guard the rest of the ladder has.
         ok = checked > 40 and not problems
         print(f"  {'ok  ' if ok else 'FAIL'} responses match the frozen shapes ({checked} checked, {len(problems)} drifted)")
@@ -324,7 +362,13 @@ def main():
         s = sub.add_parser(name)
         s.add_argument("--base", required=(name == "export"))
         s.add_argument("--timeout", type=int, default=180)
+        s.add_argument("--token", help="bearer token for a secured "
+                                       "deployment; without one every route "
+                                       "answers 401 and the contract reads "
+                                       "as broken")
     args = ap.parse_args()
+    global TOKEN
+    TOKEN = args.token
     return export(args) if args.cmd == "export" else check(args)
 
 

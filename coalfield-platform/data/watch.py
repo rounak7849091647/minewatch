@@ -39,12 +39,33 @@ STATE = ROOT / "data" / "watch_state.json"
 # What is being watched. The same areas the real detectors already run over,
 # because a watcher pointed somewhere the platform cannot analyse is a
 # notification with nowhere to go.
+# Telangana and Odisha only, and the same ground the detector actually runs
+# over -- these are the largest tiles in data/aoi_plan.json, derived from 589
+# real mapped workings rather than typed by hand.
+#
+# WHY MANGAMPET IS GONE. It was in this list, and the calibration run showed
+# the AOI contained no mapped workings at all: the watcher was polling two
+# catalogues every cycle for a window with nothing in it to analyse. It is
+# also Andhra Pradesh, which this deployment does not carry (see
+# STATES_IN_SCOPE in data/preview_server.py). A watcher pointed somewhere the
+# platform cannot analyse is a notification with nowhere to go.
+#
+# Keep this in step with the AOI plan. `python data/aoi_plan.py --state
+# Telangana --state Odisha` prints the current ordering; these are its top
+# tiles, and each carries the working area that earned it a place.
 AREAS = {
-    "talcher": ("Talcher Coalfield", (85.10, 20.88, 85.30, 21.02)),
-    "ib-valley": ("Ib Valley Coalfield", (83.90, 21.80, 84.10, 21.96)),
-    "joda": ("Joda-Barbil Iron Ore Belt", (85.35, 21.98, 85.55, 22.14)),
-    "mangampet": ("Mangampet Barytes", (79.20, 14.28, 79.34, 14.40)),
-    "ramagundam": ("Ramagundam / Godavari", (79.40, 18.68, 79.60, 18.84)),
+    # Odisha
+    "od-ananta": ("Ananta / Talcher (3232 ha mapped)", (85.0, 20.8, 85.2, 21.0)),
+    "od-joda-w": ("Joda-Barbil west (2464 ha mapped)", (85.2, 21.8, 85.4, 22.0)),
+    "od-joda-e": ("Joda-Barbil east (1545 ha mapped)", (85.4, 21.8, 85.6, 22.0)),
+    "od-tisco": ("TISCO / Sukinda (1446 ha mapped)", (85.6, 21.0, 85.8, 21.2)),
+    "od-ib-valley": ("Ib Valley / Belpahar (1398 ha mapped)",
+                     (83.8, 21.6, 84.0, 21.8)),
+    # Telangana
+    "te-ramagundam": ("Ramagundam / Godavari (2666 ha mapped)",
+                      (79.4, 18.6, 79.6, 18.8)),
+    "te-manuguru": ("Manuguru (1704 ha mapped)", (80.6, 17.8, 80.8, 18.0)),
+    "te-jvr": ("JVR / Bhupalpally (1336 ha mapped)", (80.6, 17.0, 80.8, 17.2)),
 }
 
 # Cloud above this makes an optical scene useless for change detection, so a

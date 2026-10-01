@@ -88,7 +88,7 @@ Mapped to the six scored components of Pre-Bid Minutes Serial 172.
 | 1 | Multi-format visualization — 2D imagery, thematic layers, interactive tools, navigation | 5 | Map canvas, layer panel, swipe, analysis toolbox |
 | 2 | Dashboards — configurable, operational monitoring and analytics | 5 | Dashboards tab, district drill-down |
 | 3 | Understanding the project requirements | 5 | Lease-centric model throughout |
-| 4 | Implementation methodology, resources, training, risk | 5 | `../PROJECT_PLAN.md` |
+| 4 | Implementation methodology, resources, training, risk | 5 | `../PROJECT_PLAN.md` (held outside this repository — DECISIONS.md D6) |
 | 5 | Technical architecture & hardware sizing | 5 | Bid §3.0, §3.4.1 |
 | 6 | O&M, helpdesk, escalation, exit management | 10 | Bid §10.1, §10.2, §10.5 |
 

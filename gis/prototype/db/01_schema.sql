@@ -1,6 +1,7 @@
 -- =====================================================================
 -- DMG Telangana Web-GIS — Prototype Schema
--- Lease-centric data model, six schemas, per PROJECT_PLAN.md §B.4
+-- Lease-centric data model, six schemas, per PROJECT_PLAN.md §B.4 (a bid
+-- document held outside this repository; see DECISIONS.md D6)
 --
 -- This is the PROTOTYPE subset. The full model is elaborated in the SRS.
 -- Properties preserved from the bid because they are cheap now and

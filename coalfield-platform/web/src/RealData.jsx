@@ -55,6 +55,8 @@ export default function RealData({ onFly }) {
 
       <WatchPanel />
 
+      <CalibrationPanel />
+
       <div className="realnote">
         <b>Nothing on this page is generated.</b> {d.what_this_is} Every scene
         identifier below can be pulled from the open archive and checked.
@@ -93,13 +95,83 @@ export default function RealData({ onFly }) {
               <div className="wr-meta">
                 {f.site_operator || 'operator not mapped'}
                 {f.site_mineral ? ` · ${f.site_mineral}` : ''} ·{' '}
-                {f.district}, {f.state} · outline {f.site_area_ha} ha from{' '}
-                {f.site_source}
+                {/* The district is often unknown: an AOI derived from mapped
+                    workings has no administrative boundary behind it, and
+                    guessing one from the nearest district centroid would put
+                    a place name on a finding that nothing supports. Rendered
+                    only when it exists, rather than leaving the stray comma
+                    that read as ", Odisha". */}
+                {[f.district, f.state].filter(Boolean).join(', ')} · outline{' '}
+                {f.site_area_ha} ha from {f.site_source}
               </div>
             </div>
           </li>
         ))}
       </ol>
+    </div>
+  )
+}
+
+
+/**
+ * How well the detector actually discriminates, next to the findings it
+ * qualifies.
+ *
+ * The measurement sat in data/calibration.json, read by nobody, while the
+ * detections it qualifies were on screen. An officer deciding whether to act
+ * on a 248 ha detection is entitled to know that the method separates mining
+ * from everything else by a factor of about two, and that three of five test
+ * areas could not be interpreted at all.
+ */
+function CalibrationPanel() {
+  const [c, setC] = useState(null)
+
+  useEffect(() => {
+    let live = true
+    api.calibration()
+      .then((d) => { if (live) setC(d) })
+      .catch(() => { if (live) setC({ measured: false, note: null }) })
+    return () => { live = false }
+  }, [])
+
+  if (!c) return null
+
+  if (!c.measured) {
+    return (
+      <p className="hint warnhint">
+        {c.note || 'The detector\u2019s discriminating power on this ground has not been measured.'}
+      </p>
+    )
+  }
+
+  const row = c.at_threshold
+  const weak = row && row.worst_separation < 3
+
+  return (
+    <div className="realnote">
+      <b>How well this separates mining from everything else.</b>{' '}
+      At the threshold in use ({c.threshold_in_use}), a pixel on a mapped
+      working trips it{' '}
+      <b>{row ? `${row.worst_separation}\u00d7 to ${row.median_separation}\u00d7` : '—'}</b>{' '}
+      more often than a pixel off one, measured against ground in the same
+      scene that carries no mapped working.
+      {weak && (
+        <div className="realnot">
+          <b>That is weak.</b> A detection here is a reason to look, never a
+          finding on its own — which is why the monitor queues rather than
+          accuses, and why nothing is phrased as a breach without a sanctioned
+          boundary behind it.
+        </div>
+      )}
+      {c.set_aside?.length > 0 && (
+        <div className="realnot">
+          <b>{c.set_aside.length} of {c.usable_aois} test areas could not be
+          interpreted</b> and were set aside rather than averaged in:{' '}
+          {c.set_aside.map((s) => `${s.key} (${s.why_set_aside.split(':')[0]})`)
+            .join(' · ')}.
+        </div>
+      )}
+      <div className="realnot">{c.control_bias}</div>
     </div>
   )
 }

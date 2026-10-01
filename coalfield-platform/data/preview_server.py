@@ -31,13 +31,14 @@ import hashlib
 import json
 import math
 import mimetypes
+import os
 import re
 import statistics
 import sys
 from datetime import date, timedelta
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
-from urllib.parse import urlparse, parse_qs
+from urllib.parse import urlparse, parse_qs, unquote
 
 try:
     from shapely import wkt as shapely_wkt
@@ -69,6 +70,10 @@ import worklist  # noqa: E402
 import streetview  # noqa: E402
 import grades as grade_rule  # noqa: E402
 import watch  # noqa: E402
+import cases as cases_mod  # noqa: E402
+import objectstore  # noqa: E402
+import ocr  # noqa: E402
+import case_store  # noqa: E402
 
 TODAY = date(2026, 8, 6)
 
@@ -279,9 +284,147 @@ def as_date(v):
 # Model
 # ==========================================================================
 
+# Which states this deployment is for. Telangana and Odisha are the two the
+# tender covers and the two the real imagery work now targets; Andhra Pradesh
+# is in the seed and is held back until it is asked for.
+#
+# THIS IS A SCOPE, NOT A JURISDICTION. Jurisdiction is per officer and is
+# enforced by the database (db/04_security.sql). This is a deployment-wide
+# decision about which states exist at all, applied once to the seed so that
+# every view, dashboard, analysis and export follows from it rather than each
+# one remembering to filter. It is reported by /health, because data that is
+# absent without saying so is indistinguishable from data that is missing.
+STATES_IN_SCOPE = [s.strip() for s in os.environ.get(
+    "MINEWATCH_STATES", "Telangana,Odisha").split(",") if s.strip()]
+
+
+def scope_seed(t, states):
+    """
+    Drop every row belonging to a state this deployment does not carry.
+
+    Applied to the raw seed tables before anything derives from them. The
+    parent chains are spelled out rather than inferred: a table whose only
+    link to a state is through two other tables (a document page, a borehole
+    seam) is exactly the kind of row that survives a naive filter and then
+    shows up in a search result for a mine nobody can open.
+    """
+    if not states:
+        return t, {}
+
+    keep_state = {s["id"] for s in t["mine_master.state"]
+                  if s["name"] in states}
+    missing = set(states) - {s["name"] for s in t["mine_master.state"]}
+    keep_district = {d["id"] for d in t["mine_master.district"]
+                     if d["state_id"] in keep_state}
+    keep_mandal = {m["id"] for m in t["mine_master.mandal"]
+                   if m["district_id"] in keep_district}
+    keep_mine = {m["id"] for m in t["mine_master.mine"]
+                 if m["district_id"] in keep_district}
+    keep_block = {b["id"] for b in t.get("exploration.prospect_block", [])
+                  if b["district_id"] in keep_district}
+    keep_doc = {d["id"] for d in t.get("documents.document", [])
+                if d["mine_id"] in keep_mine}
+    keep_bh = {b["id"] for b in t.get("exploration.borehole", [])
+               if b["block_id"] in keep_block}
+    keep_field = {f["id"] for f in t.get("mine_master.mining_field", [])
+                  if f.get("state_id") in keep_state}
+    keep_area = {a["id"] for a in t.get("mine_master.area", [])
+                 if a.get("mining_field_id") in keep_field}
+
+    # An area's HQ district can be out of scope while the area itself is in
+    # it. Blanking the reference is right; dropping the area would lose a
+    # mining field's organisation because of where its office happens to sit.
+    for a in t.get("mine_master.area", []):
+        if a.get("hq_district_id") not in keep_district:
+            a["hq_district_id"] = None
+
+    # (table, column, allowed ids). Anything not named here and carrying a
+    # mine_id or district_id is filtered generically below.
+    chains = {
+        "mine_master.state": ("id", keep_state),
+        "mine_master.district": ("id", keep_district),
+        "mine_master.mandal": ("id", keep_mandal),
+        "mine_master.village": ("mandal_id", keep_mandal),
+        "mine_master.mine": ("id", keep_mine),
+        "mine_master.mining_field": ("id", keep_field),
+        "mine_master.area": ("id", keep_area),
+        "exploration.prospect_block": ("id", keep_block),
+        "exploration.borehole": ("block_id", keep_block),
+        "exploration.borehole_seam": ("borehole_id", keep_bh),
+        "documents.document": ("id", keep_doc),
+        "documents.document_page": ("document_id", keep_doc),
+        "documents.extracted_field": ("document_id", keep_doc),
+    }
+
+    dropped = {}
+    for name, rows in list(t.items()):
+        if not rows:
+            continue
+        before = len(rows)
+        if name in chains:
+            col, allowed = chains[name]
+            if col in rows[0]:
+                rows = [r for r in rows if r.get(col) in allowed]
+        elif "mine_id" in rows[0]:
+            rows = [r for r in rows if r.get("mine_id") in keep_mine]
+        elif "district_id" in rows[0]:
+            rows = [r for r in rows if r.get("district_id") in keep_district]
+        elif "state_id" in rows[0]:
+            # mine_master.mining_field hangs off a state directly and off
+            # nothing else. Leaving it unfiltered left Andhra Pradesh's coal
+            # fields in the table, and /ref/areas then looked up a state that
+            # had been dropped -- KeyError: 3. A filter that handles two
+            # foreign keys and not the third is the dangling reference this
+            # function exists to prevent.
+            rows = [r for r in rows if r.get("state_id") in keep_state]
+        else:
+            # Reference layers, minerals, grades, companies, roles: not
+            # state-specific, and a company with no mines left simply shows
+            # zero rather than being deleted.
+            continue
+        if len(rows) != before:
+            dropped[name] = before - len(rows)
+        t[name] = rows
+
+    # Anything still pointing at a row that was dropped. This is the failure
+    # mode of the whole function: /ref/areas died with "KeyError: 3" because
+    # mining_field carried a state_id the filter did not know about, and the
+    # symptom was a 500 on one endpoint rather than anything at load. A
+    # dangling reference is a defect in this filter, so it is raised here
+    # where it can be read, not left for a request to trip over.
+    parents = {
+        "state_id": keep_state, "district_id": keep_district,
+        "mandal_id": keep_mandal, "mine_id": keep_mine,
+        "mining_field_id": keep_field, "area_id": keep_area,
+        "block_id": keep_block, "borehole_id": keep_bh,
+        "document_id": keep_doc,
+    }
+    dangling = {}
+    for name, rows in t.items():
+        for col, allowed in parents.items():
+            if not rows or col not in rows[0]:
+                continue
+            bad = {r[col] for r in rows
+                   if r.get(col) is not None and r[col] not in allowed}
+            if bad:
+                dangling[f"{name}.{col}"] = sorted(bad)[:5]
+    if dangling:
+        raise RuntimeError(
+            "scope_seed left references to rows it dropped, which will "
+            "surface as a KeyError on some endpoint: "
+            + "; ".join(f"{k} -> {v}" for k, v in sorted(dangling.items())))
+
+    report = {"states": list(states), "unknown_states": sorted(missing),
+              "mines": len(keep_mine), "districts": len(keep_district),
+              "rows_dropped": dict(sorted(dropped.items(),
+                                          key=lambda kv: -kv[1]))}
+    return t, report
+
+
 class Model:
     def __init__(self):
         t = load_seed()
+        t, self.scope = scope_seed(t, STATES_IN_SCOPE)
         self.t = t
         idx = lambda rows: {row["id"]: row for row in rows}
 
@@ -1466,7 +1609,15 @@ class Api:
              lambda r: (r.get("undiverted_ha") or 0) > 0.01),
             ("dump_outside", self.dump_outside({}), None),
             ("subsidence", self.subsidence_exposure({}), None),
-            ("encroachment", self.proximity({"intersecting": "true"}), None),
+            # The key is `only_encroaching`. It used to read `intersecting`,
+            # which proximity() does not look at, so the filter silently did
+            # nothing and 31 mines that merely sit NEAR a protected area were
+            # listed as encroaching on one -- each with a "Draft notice"
+            # button beside it. The PostGIS worklist filters `WHERE
+            # intersects` and always reported 38; nobody saw the disagreement
+            # until the two backends were run side by side.
+            ("encroachment", self.proximity({"only_encroaching": "true"}),
+             None),
             ("change", self.change_alerts({}), None),
         ]
         items = []
@@ -1713,13 +1864,36 @@ class Api:
             "status": "ok",
             "mines": len(self.M.mines),
             "backend": "preview (in-memory, Shapely)",
+            # The same field the PostGIS backend reports. This server has no
+            # identity at all -- it is one process reading JSON on a laptop --
+            # and saying so in the same word keeps the two backends' health
+            # answers the same shape, which contract/openapi.json holds them
+            # to. A frontend that hides data behind "auth": "disabled" must
+            # behave identically here.
+            "auth": "disabled",
             "capabilities": {
                 # No GeoServer process here, so no WMS.
                 "wms_basemap": False,
+                # Enforcement cases can be opened and advanced, but with no
+                # identity behind the actor. A UI that shows who did what must
+                # say that the name is unverified on this backend.
+                "enforcement_cases": True,
+                "case_actor_is_unverified": True,
                 # Everything else is computed live rather than precomputed.
                 "live_scan": True,
                 "live_sweep": True,
                 "arbitrary_buffer": True,
+            },
+            # Which states this deployment carries at all. Absent data has to
+            # say it is absent: without this, "no mines in Andhra Pradesh"
+            # and "Andhra Pradesh is out of scope" look identical.
+            "states_in_scope": {
+                "states": self.M.scope.get("states", []),
+                "mines": self.M.scope.get("mines"),
+                "districts": self.M.scope.get("districts"),
+                "note": ("A deployment scope, not a jurisdiction. Set "
+                         "MINEWATCH_STATES to change it; jurisdiction stays "
+                         "per officer and is enforced by the database."),
             },
         }
 
@@ -2082,8 +2256,25 @@ class Api:
     # ---- analysis
     def buffer(self, q):
         M = self.M
-        mid = int(q["mine_id"])
-        dist = float(q.get("distance_m", 1000))
+        # mine_id is required, and reading it straight out of the query
+        # turned a missing parameter into "KeyError: 'mine_id'" with a 500.
+        # A 500 says the server is broken; this is the caller's mistake and
+        # the answer has to say which parameter and what it should be.
+        try:
+            mid = int(q["mine_id"])
+        except KeyError:
+            return {"__error__": 400,
+                    "detail": "mine_id is required"}
+        except (TypeError, ValueError):
+            return {"__error__": 400,
+                    "detail": f"mine_id must be an integer, got "
+                              f"{q.get('mine_id')!r}"}
+        try:
+            dist = float(q.get("distance_m", 1000))
+        except (TypeError, ValueError):
+            return {"__error__": 400,
+                    "detail": f"distance_m must be a number, got "
+                              f"{q.get('distance_m')!r}"}
         b = M.current_boundary.get(mid)
         if not b:
             return {"buffer": self.fc([]), "mines_within": [], "reference_within": []}
@@ -2260,7 +2451,12 @@ class Api:
             lon = float(q["lon"])
             lat = float(q["lat"])
         except (KeyError, ValueError):
-            return {"detail": "lon and lat are required"}
+            # 400, not a 200 carrying a "detail": a client cannot tell an
+            # error object from a result by looking at the status otherwise,
+            # and the one that matters here is a scan that silently did not
+            # happen.
+            return {"__error__": 400,
+                    "detail": "lon and lat are required"}
         radius = float(q.get("radius_m", 1500))
         radius = max(200.0, min(8000.0, radius))
         from shapely.geometry import Point
@@ -2297,7 +2493,8 @@ class Api:
             try:
                 x1, y1, x2, y2 = [float(v) for v in q["bbox"].split(",")]
             except ValueError:
-                return {"detail": "bbox must be minLon,minLat,maxLon,maxLat"}
+                return {"__error__": 400,
+                        "detail": "bbox must be minLon,minLat,maxLon,maxLat"}
         else:
             geoms = []
             did = q.get("district_id")
@@ -2997,6 +3194,242 @@ def _assess_indexed(M, poly, name=None, want_geom=False, mineral_id=None):
     return a
 
 
+class CalibrationApi:
+    """
+    How well the detector actually tells mining from everything else.
+
+    WHY THIS IS AN ENDPOINT AND NOT JUST A FILE. `data/calibrate.py` measures
+    the threshold against a control in the same scene and writes
+    data/calibration.json, and nothing read it. So the one number that
+    qualifies every satellite finding -- separation of 1.7x to 2.4x, which is
+    weak -- lived in a file, while the findings it qualifies were on screen.
+    An officer acting on a detection is entitled to know how well the method
+    discriminates before they act on it.
+
+    It reports what was set aside as loudly as what was measured: three of
+    five areas could not be interpreted at all, and a summary that quietly
+    averaged them would overstate the result in one direction or destroy it in
+    the other.
+    """
+
+    def __init__(self, path):
+        self.path = path
+
+    def calibration(self, q):
+        try:
+            doc = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {"measured": False,
+                    "note": ("data/calibration.json does not exist. Run "
+                             "`python data/calibrate.py` to measure the "
+                             "threshold against real scenes. Until then the "
+                             "detector's discriminating power on this ground "
+                             "is unmeasured, which is not the same as good.")}
+        s = doc.get("summary") or {}
+        at = s.get("interpreted_at_threshold")
+        row = next((r for r in (s.get("by_threshold") or [])
+                    if r["threshold"] == at), None)
+        return {
+            "measured": True,
+            "generated": doc.get("generated"),
+            "window": doc.get("window"),
+            "threshold_in_use": s.get("current_default"),
+            "at_threshold": row,
+            "best_by_worst_case": s.get("best_by_worst_case_separation"),
+            "interpretable_aois": s.get("interpretable_aois"),
+            "usable_aois": s.get("usable_aois"),
+            "set_aside": s.get("set_aside") or [],
+            "control": doc.get("control"),
+            "control_bias": doc.get("control_bias"),
+            "by_threshold": s.get("by_threshold") or [],
+        }
+
+
+class QueueApi:
+    """
+    What the watcher found, waiting for somebody to look at it.
+
+    WHY THIS EXISTS. `data/monitor.py` closes the loop -- new imagery lands,
+    the affected leases are re-examined, and what it found is written to
+    data/review_queue.json. Nothing read that file. The automation ran, wrote
+    its findings to disk, and no officer could see them, which is the same
+    failure the whole platform is aimed at: a trigger nobody acts on.
+
+    It stops one step short of a case on purpose (see monitor.py): opening a
+    case names an operator and starts a clock, and an automated pipeline
+    should not do that on its own. An officer opens the case from an entry
+    here, and the entry already carries the evidence to freeze into it.
+    """
+
+    def __init__(self, path):
+        self.path = path
+
+    def _load(self):
+        try:
+            return json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            # No queue file is the normal state until monitor.py has run.
+            # Saying so beats an empty list that looks like "nothing found".
+            return None
+
+    def queue(self, q):
+        doc = self._load()
+        if doc is None:
+            return {
+                "entries": [], "runs": [], "ran": False,
+                "note": ("data/review_queue.json does not exist yet. Run "
+                         "`python data/monitor.py --register <register>` to "
+                         "poll for new imagery and re-examine the leases it "
+                         "covers. An empty queue after a run means no lease "
+                         "crossed the alert threshold; no run at all means "
+                         "nothing has looked."),
+            }
+        entries = doc.get("entries") or []
+        state = q.get("state")
+        if state:
+            entries = [e for e in entries if e.get("state") == state]
+        limit = int(q.get("limit") or 100)
+        runs = doc.get("runs") or []
+        return {
+            "entries": entries[:limit],
+            "total": len(doc.get("entries") or []),
+            "awaiting_review": sum(1 for e in (doc.get("entries") or [])
+                                   if e.get("state") == "awaiting_review"),
+            "runs": runs[:10],
+            "last_run": runs[0] if runs else None,
+            "ran": True,
+        }
+
+
+class StorageApi:
+    """
+    The document binaries, and whether anything can read a scan.
+
+    WHY THESE TWO SIT TOGETHER. `documents.document` has always carried an
+    `object_key` and an `ocr_status`, and until now nothing read either: the
+    platform held metadata, page text and extracted fields, and not one byte
+    of any actual PDF. An officer could search a mine plan and not open it.
+
+    Both endpoints are deliberately willing to report that they cannot do
+    their job. A document whose bytes were never stored returns 404 with the
+    reason, and the status endpoint says plainly when no OCR engine exists --
+    because the alternative, a search that quietly returns nothing, is
+    indistinguishable from a mine with no documents.
+    """
+
+    def __init__(self, model):
+        self.M = model
+        # Unconfigured is the normal state for a laptop preview, and it is not
+        # an error until somebody asks for a file. Resolving it lazily keeps
+        # the server startable without a store.
+        self._store = None
+        self._store_error = None
+        try:
+            self._store = objectstore.from_env()
+        except objectstore.ObjectStoreError as e:
+            self._store_error = str(e)
+
+    def status(self, q):
+        store = {"configured": self._store is not None,
+                 "backend": getattr(self._store, "scheme", None),
+                 "why_not": self._store_error}
+        return {"object_store": store, "ocr": ocr.status()}
+
+    def document_file(self, doc_id):
+        d = self.M.docs_by_id.get(doc_id)
+        if not d:
+            return None
+        key = d.get("object_key")
+        if not key:
+            return {"__error__": 404, "detail":
+                    f"document {doc_id} has no object_key: this platform "
+                    f"holds its metadata and page text, and its bytes were "
+                    f"never stored"}
+        if self._store is None:
+            return {"__error__": 503, "detail":
+                    f"no object store is configured: {self._store_error}"}
+        try:
+            if not self._store.exists(key):
+                return {"__error__": 404, "detail":
+                        f"document {doc_id} points at object {key!r}, which "
+                        f"is not in the store"}
+            meta = self._store.stat(key)
+        except objectstore.ObjectStoreError as e:
+            return {"__error__": 400, "detail": str(e)}
+        return {"__object__": key, "meta": meta, "title": d.get("title")}
+
+
+class CaseApi:
+    """
+    The write side, bolted onto a read-only server.
+
+    WHO THE ACTOR IS, AND WHY THAT IS A PROBLEM HERE. This server reports
+    `"auth": "disabled"` and means it: there is no session, no token and no
+    Keycloak. So the actor on every case write is whatever the request body
+    says it is, which is a claim and not an identity. That is acceptable for a
+    demonstration on a laptop and is NOT acceptable anywhere else, so the
+    health endpoint advertises `case_actor_is_unverified: true` and the
+    endpoints below repeat it in every response. The PostGIS backend takes the
+    actor from the validated token instead and never reads it from the body.
+
+    The audit chain is still worth keeping under those conditions: it proves
+    the record was not edited after the fact, which is a different question
+    from whether the name on it is real.
+    """
+
+    def __init__(self, store):
+        self.store = store
+
+    def _out(self, case):
+        return {**case, "actor_is_unverified": True}
+
+    def list_cases(self, q):
+        cases = self.store.list(state=q.get("state"),
+                                subject_id=q.get("subject_id"),
+                                assigned_to=q.get("assigned_to"),
+                                limit=int(q.get("limit") or 200))
+        return {"summary": cases_mod.summarise(self.store.list(limit=100000)),
+                "cases": [self._out(c) for c in cases],
+                "actor_is_unverified": True}
+
+    def case_detail(self, case_id):
+        case = self.store.get(case_id)
+        if case is None:
+            return None
+        return {**self._out(case),
+                "audit": self.store.audit(case_id=case_id)}
+
+    def open_case(self, body):
+        case = self.store.open_case(
+            actor=body.get("actor"),
+            finding={"subject_type": body.get("subject_type"),
+                     "subject_id": body.get("subject_id"),
+                     "finding_kind": body.get("finding_kind")},
+            evidence=body.get("evidence"),
+            note=body.get("note"),
+            severity=body.get("severity"))
+        return self._out(case)
+
+    def advance(self, case_id, body):
+        case = self.store.advance(
+            case_id, actor=body.get("actor"), to_state=body.get("to_state"),
+            note=body.get("note"), assigned_to=body.get("assigned_to"))
+        return self._out(case)
+
+    def transitions(self, q):
+        """What may follow what, so the UI never offers a refused button."""
+        return {"transitions": {k: list(v)
+                                for k, v in cases_mod.TRANSITIONS.items()},
+                "reason_required": list(cases_mod.REASON_REQUIRED)}
+
+    def audit(self, q):
+        return {"entries": self.store.audit(case_id=q.get("case_id"),
+                                            limit=int(q.get("limit") or 500))}
+
+    def audit_verify(self, q):
+        return self.store.verify()
+
+
 def _sim(needle, hay):
     """Cheap stand-in for pg_trgm similarity(): good enough to rank suggestions."""
     if not hay:
@@ -3016,6 +3449,10 @@ def _sim(needle, hay):
 
 class Handler(BaseHTTPRequestHandler):
     api: Api = None
+    cases: "CaseApi" = None
+    storage: "StorageApi" = None
+    queue: "QueueApi" = None
+    calibration: "CalibrationApi" = None
     server_version = "CoalWatchPreview/1.0"
 
     def log_message(self, fmt, *args):
@@ -3154,12 +3591,57 @@ class Handler(BaseHTTPRequestHandler):
             return self._send({"detail": "Not found"}, 404)
         if isinstance(result, dict) and "__file__" in result:
             return self._serve_file(Path(result["__file__"]), p)
+        if isinstance(result, dict) and "__error__" in result:
+            # A handler that knows WHY it cannot answer says so with its own
+            # status and message. "Not found" for a document whose bytes were
+            # never stored sends somebody looking for a bug that isn't there.
+            return self._send({"detail": result["detail"]},
+                              result["__error__"])
+        if isinstance(result, dict) and "__object__" in result:
+            return self._stream_object(result, p)
         self._send(result)
+
+    def _stream_object(self, result, path):
+        """
+        Stream a stored document straight from the object store.
+
+        Read in chunks rather than into memory: a scanned 900-page mine plan
+        is not something to hold in RAM per request, and the preview server is
+        a single process.
+        """
+        key, meta = result["__object__"], result["meta"]
+        ctype, _ = mimetypes.guess_type(key)
+        try:
+            body = Handler.storage._store.open(key)
+        except objectstore.ObjectStoreError as e:
+            return self._send({"detail": str(e)}, 404)
+        self.send_response(200)
+        self.send_header("Content-Type", ctype or "application/octet-stream")
+        self.send_header("Content-Length", str(meta["bytes"]))
+        # Documents are evidence: attach rather than render, and never cache a
+        # record that an officer may be shown a newer version of.
+        self.send_header("Content-Disposition",
+                         f'attachment; filename="{Path(key).name}"')
+        self.send_header("Cache-Control", "no-store, must-revalidate")
+        self.end_headers()
+        with body as fh:
+            while True:
+                chunk = fh.read(65536)
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
 
     def route(self, p, q, A):
         B = "/api/v1"
         simple = {
             f"{B}/health": A.health,
+            f"{B}/storage/status": Handler.storage.status,
+            f"{B}/enforcement/review-queue": Handler.queue.queue,
+            f"{B}/detector/calibration": Handler.calibration.calibration,
+            f"{B}/enforcement/cases": Handler.cases.list_cases,
+            f"{B}/enforcement/transitions": Handler.cases.transitions,
+            f"{B}/enforcement/audit": Handler.cases.audit,
+            f"{B}/enforcement/audit/verify": Handler.cases.audit_verify,
             # OGC API - Features (Part 1: Core) and STAC. These sit beside the
             # portal's own endpoints rather than replacing them: the portal
             # asks domain questions ("which mines are in breach"), these answer
@@ -3281,7 +3763,56 @@ class Handler(BaseHTTPRequestHandler):
         m = re.fullmatch(rf"{B}/documents/(\d+)", p)
         if m:
             return A.doc_detail(int(m.group(1)))
+        m = re.fullmatch(rf"{B}/documents/(\d+)/file", p)
+        if m:
+            return Handler.storage.document_file(int(m.group(1)))
+        m = re.fullmatch(rf"{B}/enforcement/cases/([\w.%/-]+)", p)
+        if m:
+            # Case ids are made path-safe when they are minted, but a client
+            # is still free to percent-encode one, and a lookup against the
+            # raw escape is a 404 that looks like a missing case.
+            return Handler.cases.case_detail(unquote(m.group(1)))
         return None
+
+    def do_POST(self):
+        """
+        The only writes this server accepts.
+
+        Every refusal from the case rules is a 400 with the rule's own message
+        -- "a case that is closed cannot go to assigned" is what the officer
+        needs to read, and replacing it with "Bad Request" would waste the one
+        chance to explain.
+        """
+        u = urlparse(self.path)
+        p = u.path
+        B = "/api/v1"
+
+        if not p.startswith("/api/"):
+            return self._send({"detail": "Not found"}, 404)
+
+        length = int(self.headers.get("Content-Length") or 0)
+        if length > 1_000_000:
+            return self._send({"detail": "body too large"}, 413)
+        raw = self.rfile.read(length) if length else b"{}"
+        try:
+            body = json.loads(raw or b"{}")
+            if not isinstance(body, dict):
+                raise ValueError("body must be a JSON object")
+        except ValueError as e:
+            return self._send({"detail": f"invalid JSON: {e}"}, 400)
+
+        try:
+            if p == f"{B}/enforcement/cases":
+                return self._send(Handler.cases.open_case(body), 201)
+            m = re.fullmatch(rf"{B}/enforcement/cases/([\w.%/-]+)/events", p)
+            if m:
+                return self._send(Handler.cases.advance(unquote(m.group(1)), body))
+        except cases_mod.CaseError as e:
+            return self._send({"detail": str(e)}, 400)
+        except Exception as e:                        # noqa: BLE001
+            return self._send({"detail": f"{type(e).__name__}: {e}"}, 500)
+
+        return self._send({"detail": "Not found"}, 404)
 
 
 def _warn_if_static_bundle():
@@ -3360,6 +3891,17 @@ def main():
     print(f"  grade slippage rows   : {len(M.v_slippage)}")
 
     Handler.api = Api(M)
+    # Beside the seed rather than in it: cases are what this deployment did,
+    # not part of the demonstration data, and a `git checkout` of the seed
+    # must not take an enforcement record with it.
+    Handler.cases = CaseApi(
+        case_store.CaseStore(ROOT / "data" / "enforcement_cases.json"))
+    Handler.storage = StorageApi(M)
+    Handler.queue = QueueApi(ROOT / "data" / "review_queue.json")
+    Handler.calibration = CalibrationApi(
+        ROOT / "data" / "calibration.json")
+    print(f"  enforcement cases     : "
+          f"{len(Handler.cases.store.list(limit=100000))}  (writable)")
     if not DIST.is_file() and not (DIST / "index.html").is_file():
         print(f"\nNOTE: {DIST} has no build. Run `npm run build` in web/ to serve the portal.")
 

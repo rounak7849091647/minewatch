@@ -345,6 +345,44 @@ def main():
     if not ok:
         failures.append(f"subsidence exposure: only {hit}/{len(hab_ids)} intersect")
 
+    # --- administrative chain ------------------------------------------
+    #
+    # A mine names a district, a mandal and a village, and each has to sit
+    # inside the one above it. Nothing checked that, and the conflict-planting
+    # step moved a mine into its partner's district while leaving its mandal
+    # behind: four mines were recorded in a mandal in another STATE --
+    # BPT/OC/0064 in Jajpur, Odisha, with its mandal in Guntur. Every query
+    # still ran, because both rows existed; it only surfaced when the platform
+    # was scoped to two states and the dangling reference became a KeyError.
+    mandal_district = {int(m.group(1)): int(m.group(2)) for m in re.finditer(
+        r"INSERT INTO mine_master\.mandal \(id, district_id, name\) VALUES "
+        r"\((\d+), (\d+),", sql)}
+    village_mandal = {int(m.group(1)): int(m.group(2)) for m in re.finditer(
+        r"INSERT INTO mine_master\.village \(id, mandal_id, name, population\) "
+        r"VALUES \((\d+), (\d+),", sql)}
+    mine_rows = [m.groups() for m in re.finditer(
+        r"INSERT INTO mine_master\.mine \([^)]*\) VALUES \((\d+), '[^']*', "
+        r"'([^']*)', [^,]*, [^,]*, \d+, \d+, (\d+), (\d+), (\d+),", sql)]
+
+    if not mandal_district or not mine_rows:
+        failures.append("the administrative-chain patterns matched nothing; "
+                        "02_seed.sql changed shape and this check is vacuous")
+    else:
+        off_district = [code for _id, code, d, ma, _v in mine_rows
+                        if mandal_district.get(int(ma)) != int(d)]
+        off_mandal = [code for _id, code, _d, ma, v in mine_rows
+                      if village_mandal.get(int(v)) != int(ma)]
+        print(f"admin chain    : {len(mine_rows)} mines, "
+              f"{len(mandal_district)} mandals, {len(village_mandal)} villages")
+        if off_district:
+            failures.append(
+                f"{len(off_district)} mine(s) name a mandal in another "
+                f"district: {', '.join(off_district[:5])}")
+        if off_mandal:
+            failures.append(
+                f"{len(off_mandal)} mine(s) name a village in another "
+                f"mandal: {', '.join(off_mandal[:5])}")
+
     print()
     if failures:
         print(f"FAILED - {len(failures)} problem(s):")

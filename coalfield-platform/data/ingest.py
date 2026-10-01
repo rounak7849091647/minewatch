@@ -33,6 +33,8 @@ import json
 import math
 import pathlib
 
+RESERVED = {"source", "source_id", "geometry", "area_ha", "centroid"}
+
 MIN_AREA_HA = 0.5          # below this it is a digitising artefact, not a mine
 MAX_AREA_HA = 50000.0      # above this something has gone wrong with units
 MLAT = 110574.0
@@ -109,6 +111,18 @@ def ingest(features, *, source, field_map=None, bbox=None,
     records are.
     """
     field_map = field_map or {}
+    # These are computed from the geometry, and a field map that targets one
+    # replaces a measured number with whatever the source claimed. An export
+    # with its own AREA_HA column does exactly that, and the only symptom is
+    # the report summing strings. Refuse it rather than let a declared figure
+    # impersonate a measured one.
+    clash = RESERVED & set(field_map)
+    if clash:
+        raise ValueError(
+            "field_map cannot write the computed fields "
+            f"{sorted(clash)}; map the source column to a different name "
+            "and compare it against the computed value instead")
+
     kept, rejected = [], []
     reasons = {}
 

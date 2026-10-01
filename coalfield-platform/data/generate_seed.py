@@ -941,6 +941,15 @@ for a_idx in rng.sample(range(0, N_MINES - 1, 2), OVERLAP_PAIRS):
     b["mineral_id"] = a["mineral_id"]
     b["density"] = a["density"]
     b["state_id"] = a["state_id"]
+    # The mandal and the village have to move too, and missing them was the
+    # same mistake one level down: b kept the mandal of the district it just
+    # left, so four mines ended up recorded in a mandal a thousand kilometres
+    # from their own district — BPT/OC/0064 in Jajpur, Odisha, with its mandal
+    # in Guntur. Taking a's is right rather than merely consistent: b is
+    # placed under a kilometre from a, so a's mandal and village are the ones
+    # it is actually in.
+    b["mandal_id"] = a["mandal_id"]
+    b["village_id"] = a["village_id"]
     overlap_ids.append((a["id"], b["id"]))
 
 w("-- mines")

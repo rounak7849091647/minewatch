@@ -128,6 +128,17 @@ def replay(image_root, ignore):
     return workdir
 
 
+# Files the API reads that are WRITTEN AT RUNTIME and must not be baked in.
+# A deployment's review queue is its own backlog, rebuilt by data/monitor.py;
+# shipping one inside the image would hand every deployment somebody else's
+# findings on first boot. The endpoints handle absence explicitly -- "nothing
+# has looked yet" is a different answer from "nothing was found" -- so a
+# missing file here is correct rather than a gap.
+RUNTIME_WRITTEN = {"review_queue.json", "enforcement_cases.json",
+                   "enforcement_cases_audit.json", "lease_register.json",
+                   "lease_findings.json"}
+
+
 def data_files_read_by_api():
     """Files the API opens under <api>/../data, found in the source itself."""
     wanted = set()
@@ -135,7 +146,7 @@ def data_files_read_by_api():
         src = py.read_text(encoding="utf-8")
         for m in re.finditer(r'"data",\s*"([\w.-]+)"', src):
             wanted.add(m.group(1))
-    return sorted(wanted)
+    return sorted(wanted - RUNTIME_WRITTEN)
 
 
 def main():

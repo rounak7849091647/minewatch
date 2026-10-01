@@ -737,6 +737,19 @@ ol.worklist { list-style: none; margin: 0; padding: 0; display: grid; gap: 9px; 
 .wr-draft { border: 0; background: var(--accent); color: #fff; }
 .wr-draft:hover { background: #115e59; }
 
+/* Opening a case names an operator and starts a clock, so it is quieter than
+   the notice draft rather than louder: a deliberate act, not the obvious one. */
+.wr-case {
+  padding: 7px 13px; font: inherit; font-size: 12px; cursor: pointer;
+  border-radius: 7px; border: 1px dashed var(--line); background: #fff;
+  color: var(--muted);
+}
+.wr-case:hover { border-style: solid; border-color: var(--accent); color: var(--accent); }
+.wr-case:disabled { opacity: .5; cursor: default; }
+.wr-raised { font-size: 11px; color: var(--accent); font-weight: 600; text-align: center;
+             word-break: break-all; }
+.wr-raiseerr { font-size: 10.5px; color: var(--red); max-width: 160px; }
+
 .workfoot { margin-top: 20px; max-width: 76ch; line-height: 1.6; }
 
 @media (max-width: 760px) {
@@ -966,4 +979,147 @@ ol.worklist { list-style: none; margin: 0; padding: 0; display: grid; gap: 9px; 
   .sv-viewer { aspect-ratio: auto; height: 52vh; max-height: none; }
   .sv-close { width: 44px; height: 44px; }
   .sv-nearby button { min-height: 44px; align-items: center; }
+}
+
+/* ---------------------------------------------------------------- sign-in */
+.login {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: #0f172a;
+}
+.login-card {
+  max-width: 420px;
+  width: 100%;
+  background: #fff;
+  border-radius: 10px;
+  padding: 28px;
+  box-shadow: 0 18px 40px rgba(15, 23, 42, 0.35);
+}
+.login-card h1 { margin: 0; font-size: 1.6rem; color: #0f172a; }
+.login-card .tagline { margin: 2px 0 18px; color: #475569; font-size: 0.9rem; }
+.login-card p { color: #334155; font-size: 0.9rem; line-height: 1.5; }
+.login-card .primary {
+  width: 100%;
+  margin-top: 8px;
+  padding: 11px 14px;
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: #fff;
+  background: #0f766e;
+  border: 0;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.login-card .primary:hover { background: #115e56; }
+.login-error {
+  background: #fef2f2;
+  border-left: 3px solid #b91c1c;
+  padding: 8px 10px;
+  color: #991b1b !important;
+}
+.who { display: flex; align-items: center; gap: 8px; }
+.who .role {
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  font-size: 0.82rem;
+  white-space: nowrap;
+}
+.signout {
+  padding: 5px 10px;
+  font-size: 0.82rem;
+  color: #fff;
+  background: transparent;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  border-radius: 6px;
+  cursor: pointer;
+}
+.signout:hover { background: rgba(255, 255, 255, 0.12); }
+.who-line { margin: 0 0 6px; font-size: 0.9rem; }
+.sidebar .signout { color: #0f172a; border-color: #cbd5e1; }
+.sidebar .signout:hover { background: #f1f5f9; }
+
+/* ---------------------------------------------------------------- cases
+   The record of what was done. Deliberately the same row geometry as the
+   worklist: an officer moving between "what needs attention" and "what was
+   done about it" should not have to re-learn where things are. */
+
+.chainchip {
+  display: grid; gap: 2px; padding: 9px 15px; border-radius: 9px;
+  border: 1px solid var(--line); background: #fff; text-align: left;
+}
+.chainchip b { font-size: 12.5px; font-weight: 650; }
+.chainchip span { font-size: 10.5px; color: var(--muted); }
+.chainchip.ok b { color: var(--accent); }
+/* A broken chain is the loudest thing on the page. It means the record was
+   edited after the fact, which is worse than any single finding on it. */
+.chainchip.broken { border-color: var(--red); background: #fef2f2; }
+.chainchip.broken b { color: var(--red); }
+
+.statetag {
+  display: inline-block; padding: 3px 9px; border-radius: 999px;
+  font-size: 10.5px; font-weight: 650; text-transform: uppercase;
+  letter-spacing: .05em; border: 1px solid currentColor;
+}
+.statetag.s-open { color: #b91c1c; }
+.statetag.s-assigned { color: #c2410c; }
+.statetag.s-field_verification { color: #a16207; }
+.statetag.s-notice_served { color: #7c3aed; }
+.statetag.s-response_received { color: #0369a1; }
+.statetag.s-closed { color: var(--accent); }
+.statetag.s-dismissed { color: var(--muted); }
+
+.caserow .wr-band { display: flex; align-items: flex-start; }
+
+/* An unverified name is never shown as though it were an identity. */
+.claimed { color: var(--muted); font-style: italic; }
+
+.casedetail { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 12px; }
+/* Space belongs ABOVE the heading, not below the block before it: the block
+   before it is a <dl> or an <ol> whose own bottom margin collapses away, which
+   left every section title sitting flush against the previous section. */
+.casedetail h4 {
+  font-size: 10.5px; text-transform: uppercase; letter-spacing: .07em;
+  color: var(--muted); margin: 18px 0 7px; font-weight: 650;
+}
+.casedetail > h4:first-child { margin-top: 0; }
+
+dl.caseev { margin: 0; display: grid; gap: 4px; }
+dl.caseev > div {
+  display: flex; justify-content: space-between; gap: 14px; font-size: 12.5px;
+}
+dl.caseev dt { color: var(--muted); }
+dl.caseev dd { margin: 0; text-align: right; font-weight: 500;
+               font-variant-numeric: tabular-nums; word-break: break-all; }
+
+ol.casehistory { list-style: none; margin: 0; padding: 0; display: grid; gap: 7px; }
+ol.casehistory li { font-size: 12.5px; padding-left: 13px; position: relative; }
+ol.casehistory li::before {
+  content: ''; position: absolute; left: 0; top: 6px; width: 5px; height: 5px;
+  border-radius: 50%; background: var(--muted);
+}
+ol.casehistory span { color: var(--muted); }
+.casenote { color: var(--ink); margin-top: 2px; font-size: 12px; }
+
+.caseact { margin-top: 4px; }
+.casebtns { display: flex; flex-wrap: wrap; gap: 6px; }
+.caseform {
+  margin-top: 10px; display: grid; gap: 8px;
+  padding: 11px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--bg);
+}
+.caseform label { display: grid; gap: 3px; font-size: 11px; color: var(--muted); }
+.caseform input {
+  padding: 7px 9px; font: inherit; font-size: 12.5px;
+  border: 1px solid var(--line); border-radius: 6px; background: #fff;
+}
+.caseform .wr-draft { justify-self: start; }
+
+@media (max-width: 640px) {
+  .workrow.caserow { grid-template-columns: 1fr; gap: 9px; }
+  .caserow .wr-act { justify-self: start; }
+  dl.caseev > div { flex-direction: column; gap: 1px; }
+  dl.caseev dd { text-align: left; }
 }

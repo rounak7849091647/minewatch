@@ -16,6 +16,13 @@
    },
    "ValidationError": {
     "properties": {
+     "ctx": {
+      "title": "Context",
+      "type": "object"
+     },
+     "input": {
+      "title": "Input"
+     },
      "loc": {
       "items": {
        "anyOf": [
@@ -903,7 +910,7 @@
              "aoi_fraction": {
               "type": "number"
              },
-             "brighter_ha": {
+             "below_floor_ha": {
               "type": "number"
              },
              "change_ha": {
@@ -912,15 +919,7 @@
              "changed_px": {
               "type": "number"
              },
-             "cross_checked_vh": {
-              "type": "boolean"
-             },
-             "darker_ha": {
-              "type": "number"
-             },
-             "district": {
-              "type": "string"
-             },
+             "district": {},
              "early": {
               "properties": {
                "cloud_pct": {
@@ -934,18 +933,13 @@
                },
                "platform": {
                 "type": "string"
-               },
-               "scenes": {
-                "items": {
-                 "type": "string"
-                },
-                "type": "array"
                }
               },
               "required": [
                "cloud_pct",
                "datetime",
-               "id"
+               "id",
+               "platform"
               ],
               "type": "object"
              },
@@ -971,18 +965,13 @@
                },
                "platform": {
                 "type": "string"
-               },
-               "scenes": {
-                "items": {
-                 "type": "string"
-                },
-                "type": "array"
                }
               },
               "required": [
                "cloud_pct",
                "datetime",
-               "id"
+               "id",
+               "platform"
               ],
               "type": "object"
              },
@@ -1001,19 +990,16 @@
               },
               "type": "array"
              },
-             "orbit_state": {
-              "type": "string"
-             },
              "patches": {
+              "type": "number"
+             },
+             "patches_below_floor": {
               "type": "number"
              },
              "pixel_m": {
               "type": "number"
              },
              "raw_changed_ha": {
-              "type": "number"
-             },
-             "relative_orbit": {
               "type": "number"
              },
              "scene_shift": {
@@ -1024,9 +1010,6 @@
              },
              "sensor": {
               "type": "string"
-             },
-             "stacked_passes": {
-              "type": "number"
              },
              "state": {
               "type": "string"
@@ -1041,6 +1024,7 @@
             "required": [
              "aoi_bbox",
              "aoi_fraction",
+             "below_floor_ha",
              "change_ha",
              "changed_px",
              "district",
@@ -1054,6 +1038,7 @@
              "note",
              "observed_bbox",
              "patches",
+             "patches_below_floor",
              "pixel_m",
              "raw_changed_ha",
              "scene_shift",
@@ -1468,6 +1453,23 @@
     "summary": "Volumetrics"
    }
   },
+  "/api/v1/detector/calibration": {
+   "get": {
+    "description": "How well the detector separates mining from everything else.\n\nThe measurement lives in data/calibration.json because it is produced by\nrunning real scenes, not by querying the database. Served so the figure\nthat qualifies every satellite finding is reachable from the same place\nthe findings are.",
+    "operationId": "detector_calibration_api_v1_detector_calibration_get",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     }
+    },
+    "summary": "Detector Calibration"
+   }
+  },
   "/api/v1/documents/coverage": {
    "get": {
     "description": "How much of the repository is actually searchable.\n\nReported rather than buried: a search over a repository that is 56%\nOCR'd is a search that misses things, and the number of pages nobody can\nread yet is the honest measure of that.",
@@ -1878,6 +1880,364 @@
     "summary": "Document Detail"
    }
   },
+  "/api/v1/documents/{document_id}/file": {
+   "get": {
+    "operationId": "document_file_api_v1_documents__document_id__file_get",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "document_id",
+      "required": true,
+      "schema": {
+       "title": "Document Id",
+       "type": "integer"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Document File"
+   }
+  },
+  "/api/v1/enforcement/audit": {
+   "get": {
+    "operationId": "enforcement_audit_api_v1_enforcement_audit_get",
+    "parameters": [
+     {
+      "in": "query",
+      "name": "case_id",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Case Id"
+      }
+     },
+     {
+      "in": "query",
+      "name": "limit",
+      "required": false,
+      "schema": {
+       "default": 500,
+       "maximum": 5000,
+       "minimum": 1,
+       "title": "Limit",
+       "type": "integer"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Enforcement Audit"
+   }
+  },
+  "/api/v1/enforcement/audit/verify": {
+   "get": {
+    "operationId": "enforcement_audit_verify_api_v1_enforcement_audit_verify_get",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     }
+    },
+    "summary": "Enforcement Audit Verify"
+   }
+  },
+  "/api/v1/enforcement/cases": {
+   "get": {
+    "operationId": "enforcement_cases_api_v1_enforcement_cases_get",
+    "parameters": [
+     {
+      "in": "query",
+      "name": "state",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "State"
+      }
+     },
+     {
+      "in": "query",
+      "name": "subject_id",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Subject Id"
+      }
+     },
+     {
+      "in": "query",
+      "name": "assigned_to",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Assigned To"
+      }
+     },
+     {
+      "in": "query",
+      "name": "limit",
+      "required": false,
+      "schema": {
+       "default": 200,
+       "maximum": 1000,
+       "minimum": 1,
+       "title": "Limit",
+       "type": "integer"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Enforcement Cases"
+   },
+   "post": {
+    "operationId": "enforcement_open_case_api_v1_enforcement_cases_post",
+    "responses": {
+     "201": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     }
+    },
+    "summary": "Enforcement Open Case"
+   }
+  },
+  "/api/v1/enforcement/cases/{case_id}": {
+   "get": {
+    "operationId": "enforcement_case_api_v1_enforcement_cases__case_id__get",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "case_id",
+      "required": true,
+      "schema": {
+       "title": "Case Id",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Enforcement Case"
+   }
+  },
+  "/api/v1/enforcement/cases/{case_id}/events": {
+   "post": {
+    "operationId": "enforcement_advance_case_api_v1_enforcement_cases__case_id__events_post",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "case_id",
+      "required": true,
+      "schema": {
+       "title": "Case Id",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Enforcement Advance Case"
+   }
+  },
+  "/api/v1/enforcement/review-queue": {
+   "get": {
+    "description": "What data/monitor.py found and nobody has looked at yet.\n\nThe queue is a file the watcher writes, not a table: it is one\ndeployment's backlog, rebuilt by re-running the monitor, and putting it in\nPostGIS would make it look like a record when it is a worklist. A case --\nwhich IS a record -- is opened from an entry here and lands in\nenforcement.case.",
+    "operationId": "enforcement_review_queue_api_v1_enforcement_review_queue_get",
+    "parameters": [
+     {
+      "in": "query",
+      "name": "state",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "State"
+      }
+     },
+     {
+      "in": "query",
+      "name": "limit",
+      "required": false,
+      "schema": {
+       "default": 100,
+       "maximum": 1000,
+       "minimum": 1,
+       "title": "Limit",
+       "type": "integer"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Enforcement Review Queue"
+   }
+  },
+  "/api/v1/enforcement/transitions": {
+   "get": {
+    "operationId": "enforcement_transitions_api_v1_enforcement_transitions_get",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     }
+    },
+    "summary": "Enforcement Transitions"
+   }
+  },
   "/api/v1/exploration/assess": {
    "get": {
     "description": "Scan arbitrary ground: what is under here, and may it be mined?\n\nThis is the question the rest of the platform cannot answer, because\neverything else is keyed to a mine that already exists.",
@@ -1907,8 +2267,8 @@
       "required": false,
       "schema": {
        "default": 1500,
-       "maximum": 8000.0,
-       "minimum": 200.0,
+       "maximum": 8000,
+       "minimum": 200,
        "title": "Radius M",
        "type": "number"
       }
@@ -3337,12 +3697,21 @@
        "application/json": {
         "schema": {
          "properties": {
+          "auth": {
+           "type": "string"
+          },
           "backend": {
            "type": "string"
           },
           "capabilities": {
            "properties": {
             "arbitrary_buffer": {
+             "type": "boolean"
+            },
+            "case_actor_is_unverified": {
+             "type": "boolean"
+            },
+            "enforcement_cases": {
              "type": "boolean"
             },
             "live_scan": {
@@ -3357,6 +3726,8 @@
            },
            "required": [
             "arbitrary_buffer",
+            "case_actor_is_unverified",
+            "enforcement_cases",
             "live_scan",
             "live_sweep",
             "wms_basemap"
@@ -3366,14 +3737,42 @@
           "mines": {
            "type": "number"
           },
+          "states_in_scope": {
+           "properties": {
+            "districts": {
+             "type": "number"
+            },
+            "mines": {
+             "type": "number"
+            },
+            "note": {
+             "type": "string"
+            },
+            "states": {
+             "items": {
+              "type": "string"
+             },
+             "type": "array"
+            }
+           },
+           "required": [
+            "districts",
+            "mines",
+            "note",
+            "states"
+           ],
+           "type": "object"
+          },
           "status": {
            "type": "string"
           }
          },
          "required": [
+          "auth",
           "backend",
           "capabilities",
           "mines",
+          "states_in_scope",
           "status"
          ],
          "type": "object"
@@ -8528,9 +8927,7 @@
              "changed_ha": {
               "type": "number"
              },
-             "district": {
-              "type": "string"
-             },
+             "district": {},
              "early_scene": {
               "type": "string"
              },
@@ -9072,8 +9469,8 @@
       "required": false,
       "schema": {
        "default": 1000,
-       "maximum": 25000.0,
-       "minimum": 1.0,
+       "maximum": 25000,
+       "minimum": 1,
        "title": "Distance M",
        "type": "number"
       }
@@ -10812,9 +11209,7 @@
                "change_ha": {
                 "type": "number"
                },
-               "district": {
-                "type": "string"
-               },
+               "district": {},
                "early_scene": {
                 "type": "string"
                },
@@ -10932,9 +11327,7 @@
                "changed_ha": {
                 "type": "number"
                },
-               "district": {
-                "type": "string"
-               },
+               "district": {},
                "early_scene": {
                 "type": "string"
                },
@@ -11351,6 +11744,22 @@
      }
     },
     "summary": "Subsidence Geojson"
+   }
+  },
+  "/api/v1/storage/status": {
+   "get": {
+    "operationId": "storage_status_api_v1_storage_status_get",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     }
+    },
+    "summary": "Storage Status"
    }
   },
   "/api/v1/streetview/image/{name}": {

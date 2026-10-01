@@ -69,9 +69,16 @@ def _area_ha(g, lat0):
 
 
 def main() -> int:
+    import argparse
     from shapely.strtree import STRtree
 
-    detections = _load(CHANGE, "detections")
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[1])
+    ap.add_argument("--change", default=str(CHANGE),
+                    help="a real_change.json from data/detect_real.py")
+    ap.add_argument("--out", default=str(OUT))
+    args = ap.parse_args()
+
+    detections = _load(Path(args.change), "detections")
     boundaries = _load(BOUNDS, "boundaries")
     if not detections or not boundaries:
         print("  need both data/real_change.json and "
@@ -123,8 +130,10 @@ def main() -> int:
                 "changed_ha": round(ha, 2),
                 "pct_of_site": round(100.0 * ha / site_ha, 1) if site_ha else None,
                 "centroid": [round(sg.centroid.x, 6), round(sg.centroid.y, 6)],
-                "geometry": json.loads(
-                    __import__("shapely").to_geojson(inter)),
+                # Rounded to the sensor's actual precision; see
+                # vectorise.COORD_PRECISION.
+                "geometry": __import__("vectorise").round_coords(
+                    json.loads(__import__("shapely").to_geojson(inter))),
             })
 
     findings.sort(key=lambda f: -f["changed_ha"])
@@ -147,7 +156,7 @@ def main() -> int:
             "'outside the boundary' or 'illegal'. No royalty figure is "
             "possible without production returns.",
     }
-    OUT.write_text(json.dumps(payload, indent=1), encoding="utf-8")
+    Path(args.out).write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
 
     print(f"\n  {len(findings)} sites with observed change\n")
     for f in findings[:12]:
@@ -155,7 +164,7 @@ def main() -> int:
               f"  ({f['pct_of_site']}% of site)  {f['sensor'][:18]}")
         print(f"      {f['from_date']} -> {f['to_date']}  ·  {f['district']}, "
               f"{f['state']}")
-    print(f"\n  wrote {OUT}")
+    print(f"\n  wrote {args.out}")
     return 0 if findings else 1
 
 

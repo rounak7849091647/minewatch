@@ -14,6 +14,7 @@ can interrogate is a liability in an enforcement context, not a feature.
 """
 
 import datetime as dt
+import hashlib
 import json
 import os
 import sys
@@ -26,6 +27,11 @@ from psycopg.rows import dict_row
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 
+import identity
+import cases
+import objectstore
+import ocr
+
 DSN = os.environ.get(
     "DATABASE_URL",
     "postgresql://coal:coal@localhost:5432/minewatch",
@@ -37,6 +43,10 @@ app = FastAPI(
     description="Prototype API for the mineral monitoring demo across Telangana, Odisha and Andhra Pradesh. Synthetic data.",
 )
 
+# Verifies the bearer token and puts its claims where db() will find them.
+# Installed before CORS so a rejected token still answers with CORS headers.
+identity.install(app)
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],          # prototype only — locked down before any real deployment
@@ -47,7 +57,29 @@ app.add_middleware(
 
 @contextmanager
 def db():
+    """
+    A connection that has already told PostgreSQL who is asking.
+
+    EVERY query in this file goes through here, which is the point. The
+    jurisdiction claims are set on the connection before the handler gets it,
+    so a handler that forgets its WHERE clause -- or a view, or a join two
+    levels down -- still cannot read another district. The filtering is not in
+    this file at all; it is in db/04_security.sql, and this is the three lines
+    that turn it on.
+
+    The DSN must be the minewatch_app role. Row-level security does not apply
+    to a table's owner, so connecting as the owner makes every policy inert
+    while leaving all of this looking correct. That is what
+    data/check_security.py's first assertions exist to catch.
+    """
+    c = identity.session_claims()
     with psycopg.connect(DSN, row_factory=dict_row) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT set_config('app.scope', %s, false),"
+                "       set_config('app.district_ids', %s, false),"
+                "       set_config('app.sensitive', %s, false)",
+                (c["scope"], c["districts"], c["sensitive"]))
         yield conn
 
 
@@ -100,14 +132,62 @@ def health():
     row = fetch_one("SELECT count(*) AS mines FROM mine_master.mine")
     return {
         "status": "ok",
+        # What THIS caller can see, not what exists: the count comes back
+        # through the same policies as everything else, so an unauthenticated
+        # probe reads 0. That is the honest number for the question asked.
         "mines": row["mines"],
         "backend": "postgis",
+        # Says out loud whether identity is being enforced. A deployment that
+        # has lost its OIDC_ISSUER serves every district to everyone, and this
+        # is the first thing anyone curls.
+        "auth": "keycloak" if identity.ENABLED else "disabled",
         "capabilities": {
             "wms_basemap": bool(os.environ.get("GEOSERVER_URL", "http://geoserver:8080")),
             "live_scan": True,
             "live_sweep": True,
             "arbitrary_buffer": True,
+            # The portal reads these to decide whether to offer the case
+            # workflow and whether to mark every recorded name as a claim.
+            # They are false on neither backend by accident: the preview
+            # server advertises the same two keys, and contract.py check
+            # --base caught their absence here the first time this API was
+            # ever run against the frozen shapes.
+            "enforcement_cases": True,
+            # Unlike the preview server, this one takes the actor from a
+            # validated token -- but only when identity is actually on.
+            "case_actor_is_unverified": not identity.ENABLED,
         },
+        # The same field the preview server reports, and for the same reason:
+        # absent data has to say it is absent, or "no mines in Andhra
+        # Pradesh" and "Andhra Pradesh is out of scope" look identical.
+        #
+        # This backend does NOT filter the seed -- PostGIS carries every row
+        # and row-level security decides what a given officer reads. So the
+        # scope is reported from the database rather than from a constant,
+        # which is also what makes it true: it is what this caller can
+        # actually see, not what a configuration file hoped for.
+        "states_in_scope": _states_in_scope(),
+    }
+
+
+def _states_in_scope():
+    rows = fetch("""
+        SELECT st.name, count(DISTINCT m.id) AS mines,
+               count(DISTINCT d.id) AS districts
+        FROM mine_master.state st
+        JOIN mine_master.district d ON d.state_id = st.id
+        LEFT JOIN mine_master.mine m ON m.district_id = d.id
+        GROUP BY st.name
+        HAVING count(m.id) > 0
+        ORDER BY st.name
+    """)
+    return {
+        "states": [r["name"] for r in rows],
+        "mines": sum(r["mines"] for r in rows),
+        "districts": sum(r["districts"] for r in rows),
+        "note": ("Reported from the database, so it is what this caller can "
+                 "read. The preview server applies MINEWATCH_STATES to its "
+                 "seed instead; here row-level security decides."),
     }
 
 
@@ -2891,3 +2971,386 @@ def local_imagery():
                      "and drawn at native resolution. Nothing is upscaled: "
                      "these are real pixels from a real sensor or they are not "
                      "shown.")}
+
+
+# ======================================================================
+# Enforcement — the write side
+#
+# WHERE THE ACTOR COMES FROM, AND WHY IT IS NOT THE BODY. The preview server
+# has no identity and has to believe whatever the request claims. This backend
+# does not: `identity.session_claims()["user"]` is the validated token's
+# subject, so an officer cannot open a case in someone else's name by editing
+# JSON. An `actor` field in the body is IGNORED here rather than rejected --
+# the same client code has to work against both backends, and the one that can
+# verify simply does.
+#
+# The workflow rules are not restated in this file. db/05_enforcement.sql
+# enforces them in triggers, so psql is held to them too, and api/cases.py
+# holds the preview server to the same table. A third copy here would be a
+# third thing to keep in step.
+# ======================================================================
+
+def _actor() -> str:
+    who = (identity.session_claims() or {}).get("user")
+    if not who:
+        raise HTTPException(401, "no identified user; cannot write a case")
+    return who
+
+
+def _case_or_404(case_id: str) -> dict:
+    row = fetch_one("SELECT * FROM enforcement.case WHERE case_id = %s",
+                    (case_id,))
+    if row is None:
+        raise HTTPException(404, f"no case {case_id}")
+    return row
+
+
+@app.get("/api/v1/enforcement/cases")
+def enforcement_cases(state: Optional[str] = None,
+                      subject_id: Optional[str] = None,
+                      assigned_to: Optional[str] = None,
+                      limit: int = Query(200, ge=1, le=1000)):
+    rows = fetch("""
+        SELECT * FROM enforcement.v_case_summary
+        WHERE (%s IS NULL OR state = %s)
+          AND (%s IS NULL OR subject_id = %s)
+          AND (%s IS NULL OR assigned_to = %s)
+        ORDER BY opened_at DESC
+        LIMIT %s
+    """, (state, state, subject_id, subject_id, assigned_to, assigned_to,
+          limit))
+    summary = fetch_one("""
+        SELECT count(*) AS total,
+               count(*) FILTER (WHERE is_open) AS open_total
+        FROM enforcement.v_case_summary
+    """)
+    by_state = {r["state"]: r["n"] for r in fetch(
+        "SELECT state, count(*) AS n FROM enforcement.case GROUP BY state")}
+    return {"summary": {"total": summary["total"],
+                        "open_total": summary["open_total"],
+                        "by_state": by_state},
+            "cases": rows,
+            "actor_is_unverified": not identity.ENABLED}
+
+
+@app.get("/api/v1/enforcement/transitions")
+def enforcement_transitions():
+    rows = fetch("SELECT from_state, to_state FROM enforcement.transition "
+                 "ORDER BY from_state, to_state")
+    out: dict[str, list[str]] = {}
+    for r in rows:
+        out.setdefault(r["from_state"], []).append(r["to_state"])
+    for terminal in ("closed", "dismissed"):
+        out.setdefault(terminal, [])
+    return {"transitions": out, "reason_required": list(cases.REASON_REQUIRED)}
+
+
+@app.get("/api/v1/enforcement/audit")
+def enforcement_audit(case_id: Optional[str] = None,
+                      limit: int = Query(500, ge=1, le=5000)):
+    return {"entries": fetch("""
+        SELECT id, actor, action, entity, entity_id, after_value,
+               occurred_at, prev_hash, row_hash
+        FROM governance.audit_log
+        WHERE entity = 'enforcement.case'
+          AND (%s IS NULL OR entity_id = %s)
+        ORDER BY id DESC
+        LIMIT %s
+    """, (case_id, case_id, limit))}
+
+
+@app.get("/api/v1/enforcement/audit/verify")
+def enforcement_audit_verify():
+    # governance.verify_audit_chain() is the one implementation; see the
+    # note at the end of db/05_enforcement.sql.
+    problems = fetch("SELECT broken_id, reason "
+                     "FROM governance.verify_audit_chain()")
+    head = fetch_one("SELECT row_hash FROM governance.audit_log "
+                     "ORDER BY id DESC LIMIT 1")
+    total = fetch_one("SELECT count(*) AS n FROM governance.audit_log")
+    return {"entries": total["n"], "intact": not problems,
+            "problems": problems,
+            "head": (head or {}).get("row_hash") or cases.GENESIS}
+
+
+@app.get("/api/v1/enforcement/cases/{case_id:path}")
+def enforcement_case(case_id: str):
+    case = _case_or_404(case_id)
+    case["history"] = fetch("""
+        SELECT from_state, to_state AS state, actor, note,
+               occurred_at AS at
+        FROM enforcement.case_event WHERE case_id = %s ORDER BY id
+    """, (case_id,))
+    case["audit"] = fetch("""
+        SELECT id, actor, action, entity_id, after_value, occurred_at,
+               prev_hash, row_hash
+        FROM governance.audit_log
+        WHERE entity = 'enforcement.case' AND entity_id = %s ORDER BY id
+    """, (case_id,))
+    case["actor_is_unverified"] = not identity.ENABLED
+    return case
+
+
+@app.post("/api/v1/enforcement/cases", status_code=201)
+async def enforcement_open_case(request: Request):
+    body = await request.json()
+    actor = _actor()
+    try:
+        # Validated by the shared module so the preview server and this one
+        # refuse the same inputs for the same stated reasons.
+        ref = cases.validate_finding_ref(body)
+        evidence = body.get("evidence")
+        if not isinstance(evidence, dict) or not evidence:
+            raise cases.CaseError("evidence is required: a case with no "
+                                  "figures in it cannot be defended")
+    except cases.CaseError as e:
+        raise HTTPException(400, str(e))
+
+    case_id = body.get("case_id") or (
+        f"C-{cases.slug(ref['subject_id'])}-{dt.date.today().isoformat()}")
+    with db() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT set_config('minewatch.actor', %s, false)",
+                        (actor,))
+            # A repeat finding on the same day is a real situation; suffix
+            # rather than collide, exactly as the preview store does.
+            cur.execute("""
+                SELECT count(*) AS n FROM enforcement.case
+                WHERE case_id = %s OR case_id LIKE %s
+            """, (case_id, case_id + "-%"))
+            n = cur.fetchone()["n"]
+            if n:
+                case_id = f"{case_id}-{n + 1}"
+            try:
+                cur.execute("""
+                    INSERT INTO enforcement.case
+                        (case_id, subject_type, subject_id, finding_kind,
+                         severity, opened_by, evidence, note)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb, %s)
+                    RETURNING *
+                """, (case_id, ref["subject_type"], ref["subject_id"],
+                      ref["finding_kind"], body.get("severity"), actor,
+                      json.dumps(evidence), body.get("note")))
+            except psycopg.errors.RaiseException as e:
+                raise HTTPException(400, str(e).split("\n")[0])
+            row = cur.fetchone()
+        conn.commit()
+    row["actor_is_unverified"] = not identity.ENABLED
+    return row
+
+
+@app.post("/api/v1/enforcement/cases/{case_id:path}/events")
+async def enforcement_advance_case(case_id: str, request: Request):
+    body = await request.json()
+    actor = _actor()
+    to_state = (body.get("to_state") or "").strip()
+    note = body.get("note")
+    if not to_state:
+        raise HTTPException(400, "to_state is required")
+    if to_state in cases.REASON_REQUIRED and not (note and note.strip()):
+        raise HTTPException(400, f"a note is required to move a case to "
+                                 f"{to_state}")
+    _case_or_404(case_id)
+
+    with db() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT set_config('minewatch.actor', %s, false)",
+                        (actor,))
+            try:
+                # The trigger owns the rules: it writes the event row, refuses
+                # an illegal transition and refuses a terminal case. Anything
+                # this handler checked as well would be a second opinion that
+                # can disagree.
+                cur.execute("""
+                    UPDATE enforcement.case
+                       SET state = %s,
+                           assigned_to = COALESCE(%s, assigned_to),
+                           note = COALESCE(%s, note),
+                           closed_at = CASE WHEN %s IN ('closed','dismissed')
+                                            THEN now() ELSE closed_at END
+                     WHERE case_id = %s
+                 RETURNING *
+                """, (to_state, body.get("assigned_to"), note, to_state,
+                      case_id))
+            except psycopg.errors.RaiseException as e:
+                raise HTTPException(400, str(e).split("\n")[0])
+            row = cur.fetchone()
+
+            cur.execute("""
+                INSERT INTO governance.audit_log
+                       (actor, action, entity, entity_id, after_value)
+                VALUES (%s, %s, 'enforcement.case', %s, %s::jsonb)
+            """, (actor, f"case.{to_state}", case_id, json.dumps({
+                "case_id": case_id,
+                "subject_id": row["subject_id"],
+                "finding_kind": row["finding_kind"],
+                "state": row["state"],
+                "assigned_to": row["assigned_to"],
+                "evidence_sha256": hashlib.sha256(json.dumps(
+                    row["evidence"], sort_keys=True,
+                    separators=(",", ":")).encode()).hexdigest(),
+            })))
+        conn.commit()
+    row["actor_is_unverified"] = not identity.ENABLED
+    return row
+
+
+# ======================================================================
+# Document binaries and OCR
+#
+# `documents.document` has carried `object_key` and `ocr_status` since the
+# first schema and nothing read either: the platform held metadata, page text
+# and extracted fields, and not one byte of any actual PDF. An officer could
+# search a mine plan and not open it.
+#
+# The vendor is not decided here. api/objectstore.py speaks file:// and the
+# S3 API, MINEWATCH_OBJECT_STORE selects which, and DECISIONS.md's open
+# question (MinIO's AGPL versus an Apache-2.0 alternative) stays open.
+# ======================================================================
+
+_STORE = None
+_STORE_ERROR = None
+try:
+    _STORE = objectstore.from_env()
+except objectstore.ObjectStoreError as _e:
+    # Not fatal at import: a deployment that serves no binaries should still
+    # start. It becomes an error the moment somebody asks for a file.
+    _STORE_ERROR = str(_e)
+
+
+@app.get("/api/v1/storage/status")
+def storage_status():
+    return {
+        "object_store": {
+            "configured": _STORE is not None,
+            "backend": getattr(_STORE, "scheme", None),
+            "why_not": _STORE_ERROR,
+        },
+        "ocr": ocr.status(),
+    }
+
+
+@app.get("/api/v1/documents/{document_id}/file")
+def document_file(document_id: int):
+    row = fetch_one("""
+        SELECT id, title, object_key FROM documents.document WHERE id = %s
+    """, (document_id,))
+    if row is None:
+        raise HTTPException(404, f"no document {document_id}")
+    key = row.get("object_key")
+    if not key:
+        raise HTTPException(404, f"document {document_id} has no object_key: "
+                                 f"this platform holds its metadata and page "
+                                 f"text, and its bytes were never stored")
+    if _STORE is None:
+        raise HTTPException(503, f"no object store is configured: {_STORE_ERROR}")
+    try:
+        meta = _STORE.stat(key)
+        body = _STORE.open(key)
+    except objectstore.ObjectStoreError as e:
+        raise HTTPException(404, str(e))
+
+    import mimetypes as _mt
+    from fastapi.responses import StreamingResponse
+
+    def _chunks():
+        with body as fh:
+            while True:
+                chunk = fh.read(65536)
+                if not chunk:
+                    break
+                yield chunk
+
+    ctype, _ = _mt.guess_type(key)
+    return StreamingResponse(
+        _chunks(), media_type=ctype or "application/octet-stream",
+        headers={
+            # Evidence: attach rather than render, and never cache a record
+            # an officer may be shown a newer version of.
+            "Content-Disposition":
+                f'attachment; filename="{os.path.basename(key)}"',
+            "Content-Length": str(meta["bytes"]),
+            "Cache-Control": "no-store, must-revalidate",
+        })
+
+
+@app.get("/api/v1/enforcement/review-queue")
+def enforcement_review_queue(state: Optional[str] = None,
+                             limit: int = Query(100, ge=1, le=1000)):
+    """
+    What data/monitor.py found and nobody has looked at yet.
+
+    The queue is a file the watcher writes, not a table: it is one
+    deployment's backlog, rebuilt by re-running the monitor, and putting it in
+    PostGIS would make it look like a record when it is a worklist. A case --
+    which IS a record -- is opened from an entry here and lands in
+    enforcement.case.
+    """
+    path = os.path.join(os.path.dirname(os.path.dirname(__file__)),
+                        "data", "review_queue.json")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            doc = json.load(fh)
+    except (OSError, ValueError):
+        return {
+            "entries": [], "runs": [], "ran": False,
+            "note": ("data/review_queue.json does not exist yet. Run "
+                     "`python data/monitor.py --register <register>`. An "
+                     "empty queue after a run means no lease crossed the "
+                     "alert threshold; no run at all means nothing has "
+                     "looked."),
+        }
+    entries = doc.get("entries") or []
+    if state:
+        entries = [e for e in entries if e.get("state") == state]
+    runs = doc.get("runs") or []
+    return {
+        "entries": entries[:limit],
+        "total": len(doc.get("entries") or []),
+        "awaiting_review": sum(1 for e in (doc.get("entries") or [])
+                               if e.get("state") == "awaiting_review"),
+        "runs": runs[:10],
+        "last_run": runs[0] if runs else None,
+        "ran": True,
+    }
+
+
+@app.get("/api/v1/detector/calibration")
+def detector_calibration():
+    """
+    How well the detector separates mining from everything else.
+
+    The measurement lives in data/calibration.json because it is produced by
+    running real scenes, not by querying the database. Served so the figure
+    that qualifies every satellite finding is reachable from the same place
+    the findings are.
+    """
+    path = os.path.join(os.path.dirname(os.path.dirname(__file__)),
+                        "data", "calibration.json")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            doc = json.load(fh)
+    except (OSError, ValueError):
+        return {"measured": False,
+                "note": ("data/calibration.json does not exist. Run "
+                         "`python data/calibrate.py`. Until then the "
+                         "detector's discriminating power on this ground is "
+                         "unmeasured, which is not the same as good.")}
+    s = doc.get("summary") or {}
+    at = s.get("interpreted_at_threshold")
+    row = next((r for r in (s.get("by_threshold") or [])
+                if r["threshold"] == at), None)
+    return {
+        "measured": True,
+        "generated": doc.get("generated"),
+        "window": doc.get("window"),
+        "threshold_in_use": s.get("current_default"),
+        "at_threshold": row,
+        "best_by_worst_case": s.get("best_by_worst_case_separation"),
+        "interpretable_aois": s.get("interpretable_aois"),
+        "usable_aois": s.get("usable_aois"),
+        "set_aside": s.get("set_aside") or [],
+        "control": doc.get("control"),
+        "control_bias": doc.get("control_bias"),
+        "by_threshold": s.get("by_threshold") or [],
+    }
