@@ -73,15 +73,21 @@ import watch  # noqa: E402
 import cases as cases_mod  # noqa: E402
 import objectstore  # noqa: E402
 import intake  # noqa: E402
+import returns as rtn  # noqa: E402
+import royalty as royalty_rule  # noqa: E402
 import ocr  # noqa: E402
 import case_store  # noqa: E402
 
 TODAY = date(2026, 8, 6)
 
-ROYALTY_PCT = 14.00
-DMF_PCT = 30.00
-NMET_PCT = 2.00
-CESS_PER_TONNE = 400.00
+# The royalty constants that used to live here are gone, and their absence is
+# the fix. They were coal's -- 14% ad valorem, 30% DMF, 2% NMET, 400/tonne
+# cess -- and this file applied them to all ten minerals, four of which are
+# charged a flat rate per tonne and nine of which owe no cess at all. Every
+# rate now comes from mine_master.mineral, through api/royalty.py, which
+# data/check_royalty.py holds to revenue.v_demand_basis on all 1107 seeded
+# demands. A constant named for a quantity that varies per mineral is how
+# this happened; there is nowhere left to put one.
 
 # ==========================================================================
 # SQL literal parsing
@@ -662,19 +668,34 @@ class Model:
             if gid is None:
                 continue
             price = float(self.grades[gid]["basic_price"])
-            royalty = round(qty * price * ROYALTY_PCT / 100.0, 2)
-            dmf = round(royalty * DMF_PCT / 100.0, 2)
-            nmet = round(royalty * NMET_PCT / 100.0, 2)
-            cess = round(qty * CESS_PER_TONNE, 2)
-            total = round(royalty * (1 + DMF_PCT / 100.0 + NMET_PCT / 100.0) + cess, 2)
-            qe = date(qs.year + (qs.month + 2) // 12, (qs.month + 2) % 12 + 1, 1) - timedelta(days=1)
-            due = date(qs.year + (qs.month + 3) // 12, (qs.month + 3) % 12 + 1, 1)
+            # Per MINERAL, not per coal. This used to charge all ten minerals
+            # 14% ad valorem plus coal's flat 400/tonne cess; four of them are
+            # charged a flat rate per tonne and none of the other nine owes
+            # the cess, so every non-coal figure this server showed was wrong
+            # -- limestone by 4.6 times, and the register as a whole by about
+            # 80%. Coal matched exactly, which is why it went unseen.
+            #
+            # api/royalty.py is the one Python implementation, and
+            # data/check_royalty.py holds it to revenue.v_demand_basis across
+            # every seeded demand.
+            mn = self.minerals[self.mines[mine_id]["mineral_id"]]
+            money = royalty_rule.demand(
+                quantity_t=qty, basic_price=price,
+                royalty_basis=mn["royalty_basis"],
+                royalty_pct=mn["royalty_pct"], royalty_rate=mn["royalty_rate"],
+                dmf_pct=mn["dmf_pct"], nmet_pct=mn["nmet_pct"],
+                cess_per_unit=mn["cess_per_unit"])
+            _qs, qe, due = royalty_rule.quarter_bounds(qs)
             self.demands.append({
                 "id": i, "mine_id": mine_id, "period_start": qs, "period_end": qe,
-                "quantity_t": round(qty, 2), "grade_id": gid, "basic_price": price,
-                "royalty_pct": ROYALTY_PCT, "royalty_amount": royalty,
-                "dmf_amount": dmf, "nmet_amount": nmet, "cess_amount": cess,
-                "total_due": total, "due_date": due,
+                "quantity_t": float(money["quantity_t"]), "grade_id": gid,
+                "basic_price": price,
+                "royalty_pct": float(money["royalty_pct"]),
+                "royalty_amount": float(money["royalty_amount"]),
+                "dmf_amount": float(money["dmf_amount"]),
+                "nmet_amount": float(money["nmet_amount"]),
+                "cess_amount": float(money["cess_amount"]),
+                "total_due": float(money["total_due"]), "due_date": due,
             })
 
         # Replicates ('x'||substr(md5(id),1,8))::bit(32)::bigint % 100 —
@@ -989,6 +1010,7 @@ class Model:
             if ag is None or float(ag["basic_price"]) <= float(dg["basic_price"]):
                 continue
             m = self.mines[g["mine_id"]]
+            mn_rule = self.minerals[m["mineral_id"]]
             gap = float(ag["basic_price"]) - float(dg["basic_price"])
             self.v_slippage.append({
                 "analysis_id": g["id"], "mine_id": g["mine_id"],
@@ -1000,7 +1022,13 @@ class Model:
                 "declared_price": float(dg["basic_price"]),
                 "analysed_price": float(ag["basic_price"]),
                 "price_gap_per_t": r(gap),
-                "royalty_short_per_t": r(gap * ROYALTY_PCT / 100.0),
+                # The mineral's own rate, and zero where royalty is charged
+                # per unit: a limestone band moving does not move a royalty
+                # that is 80 rupees a tonne whatever the notified price.
+                "royalty_basis": mn_rule["royalty_basis"],
+                "royalty_short_per_t": r(
+                    gap * float(mn_rule["royalty_pct"] or 0) / 100.0
+                    if mn_rule["royalty_basis"] == "ad_valorem" else 0.0),
                 "lab": g["lab"],
             })
         self.v_slippage.sort(key=lambda x: (-x["price_gap_per_t"], x["sampled_on"] or date.min))
@@ -3302,6 +3330,196 @@ class QueueApi:
         }
 
 
+class FilingApi:
+    """
+    Production returns, royalty demands and payments, filed into the preview.
+
+    THE RULES COME FROM THE SAME TWO MODULES the FastAPI service uses:
+    api/returns.py decides what a return and a payment must say, and
+    api/royalty.py computes what a quarter owes. This class is wiring and
+    persistence. What it must not contain is arithmetic -- the last time this
+    file computed royalty itself it charged limestone at coal's rate for two
+    releases.
+
+    NO JURISDICTION, because this server has no identity (see the health
+    endpoint). The deployed backend refuses an out-of-district filing in
+    db/07_revenue_intake.sql.
+    """
+
+    FILINGS = ROOT / "data" / "filed_returns.json"
+
+    def __init__(self, model):
+        self.M = model
+
+    def _mine(self, mine_code):
+        return next((m for m in self.M.mines.values()
+                     if m.get("mine_code") == mine_code), None)
+
+    def file_returns(self, body, entry_mode):
+        rows = body if isinstance(body, list) else [body]
+        if not rows or not all(isinstance(r, dict) for r in rows):
+            return {"detail": "send a return object, or a list of them"}, 400
+        if len(rows) > rtn.MAX_ROWS:
+            return {"detail": f"more than {rtn.MAX_ROWS} returns"}, 400
+
+        # Validated and checked for collisions BEFORE anything is written, so
+        # a batch lands whole or not at all -- the same promise the SQL
+        # backend keeps with a transaction.
+        staged = []
+        for row in rows:
+            where = f" (row {row['_row']})" if row.get("_row") else ""
+            try:
+                r = rtn.validate_return(row)
+            except rtn.ReturnError as e:
+                return {"detail": f"{e}{where}"}, 400
+            mine = self._mine(r["mine_code"])
+            if mine is None:
+                return {"detail": f"no mine {r['mine_code']!r}"}, 404
+            clash = any(p["mine_id"] == mine["id"]
+                        and p["period_start"] == r["period_start"]
+                        for p in self.M.production)
+            if clash or any(t["mine_id"] == mine["id"]
+                            and t["period_start"] == r["period_start"]
+                            for t in staged):
+                return {"detail": f"a return for {r['mine_code']} beginning "
+                                  f"{r['period_start']} has already been "
+                                  f"filed{where}; this platform does not "
+                                  f"overwrite a filed return"}, 409
+            staged.append({**r, "mine_id": mine["id"]})
+
+        next_id = 1 + max([p["id"] for p in self.M.production] or [0])
+        filed = []
+        for n, r in enumerate(staged):
+            rec = {"id": next_id + n, "mine_id": r["mine_id"],
+                   "period_start": r["period_start"],
+                   "period_end": r["period_end"],
+                   "rom_tonne": r["rom_tonne"],
+                   "ob_removed_cum": r["ob_removed_cum"],
+                   "beneficiated_tonne": r["beneficiated_tonne"],
+                   "closing_stock_t": r["closing_stock_t"],
+                   "working_days": r["working_days"],
+                   "entry_mode": entry_mode, "created_by": "preview"}
+            self.M.production.append(rec)
+            filed.append({**rec, "mine_code": r["mine_code"]})
+        self._persist("production", filed)
+        return {"filed": len(filed), "entry_mode": entry_mode,
+                "returns": filed}, 201
+
+    def generate_demands(self, body):
+        mine_code = str((body or {}).get("mine_code") or "").strip()
+        if not mine_code:
+            return {"detail": "mine_code is required"}, 400
+        mine = self._mine(mine_code)
+        if mine is None:
+            return {"detail": f"no mine {mine_code!r}"}, 404
+        want = None
+        if (body or {}).get("quarter_start"):
+            try:
+                want = royalty_rule.quarter_bounds(
+                    date.fromisoformat(str(body["quarter_start"])))[0]
+            except ValueError:
+                return {"detail": f"quarter_start "
+                                  f"{body['quarter_start']!r} is not a date"}, 400
+
+        already = {d["period_start"] for d in self.M.demands
+                   if d["mine_id"] == mine["id"]}
+        buckets = {}
+        for p in self.M.production:
+            if p["mine_id"] != mine["id"]:
+                continue
+            qs = royalty_rule.quarter_bounds(p["period_start"])[0]
+            buckets[qs] = buckets.get(qs, 0.0) + float(p["rom_tonne"])
+
+        gid = self.M.primary_grade.get(mine["id"])
+        if gid is None:
+            return {"detail": f"{mine_code} has no primary grade, so no "
+                              f"notified price to charge against"}, 409
+        mn = self.M.minerals[mine["mineral_id"]]
+        price = float(self.M.grades[gid]["basic_price"])
+        next_id = 1 + max([d["id"] for d in self.M.demands] or [0])
+        raised = []
+        for qs in sorted(buckets):
+            if qs in already or (want is not None and qs != want):
+                continue
+            money = royalty_rule.demand(
+                quantity_t=buckets[qs], basic_price=price,
+                royalty_basis=mn["royalty_basis"], royalty_pct=mn["royalty_pct"],
+                royalty_rate=mn["royalty_rate"], dmf_pct=mn["dmf_pct"],
+                nmet_pct=mn["nmet_pct"], cess_per_unit=mn["cess_per_unit"])
+            _qs, qe, due = royalty_rule.quarter_bounds(qs)
+            d = {"id": next_id + len(raised), "mine_id": mine["id"],
+                 "period_start": qs, "period_end": qe,
+                 "quantity_t": float(money["quantity_t"]), "grade_id": gid,
+                 "basic_price": price,
+                 "royalty_pct": float(money["royalty_pct"]),
+                 "royalty_amount": float(money["royalty_amount"]),
+                 "dmf_amount": float(money["dmf_amount"]),
+                 "nmet_amount": float(money["nmet_amount"]),
+                 "cess_amount": float(money["cess_amount"]),
+                 "total_due": float(money["total_due"]), "due_date": due}
+            self.M.demands.append(d)
+            raised.append(d)
+        self._persist("demands", raised)
+        # Quarters whose demand was raised before every return was filed, so
+        # the extra tonnes are never charged and nothing says so. Same
+        # reasoning as the SQL backend's query of the same name.
+        understated = []
+        for d in self.M.demands:
+            if d["mine_id"] != mine["id"]:
+                continue
+            filed = round(buckets.get(d["period_start"], 0.0), 2)
+            if filed > float(d["quantity_t"]):
+                understated.append({
+                    "period_start": d["period_start"],
+                    "demanded_t": d["quantity_t"], "filed_t": filed,
+                    "uncharged_t": round(filed - float(d["quantity_t"]), 2)})
+        return {"mine_code": mine_code, "raised": len(raised),
+                "demands": raised,
+                "already_raised": sorted(str(p) for p in already),
+                "understated": understated}, 201
+
+    def record_payment(self, body):
+        try:
+            pay = rtn.validate_payment(body)
+        except rtn.ReturnError as e:
+            return {"detail": str(e)}, 400
+        demand = next((d for d in self.M.demands
+                       if d["id"] == pay["demand_id"]), None)
+        if demand is None:
+            return {"detail": f"no demand {pay['demand_id']}"}, 404
+        paid = sum(float(p["paid_amount"]) for p in self.M.payments
+                   if p["demand_id"] == demand["id"])
+        rec = {"id": 1 + max([p["id"] for p in self.M.payments] or [0]),
+               "demand_id": pay["demand_id"],
+               "paid_amount": pay["paid_amount"], "paid_on": pay["paid_on"],
+               "txn_ref": pay["txn_ref"]}
+        self.M.payments.append(rec)
+        self._persist("payments", [rec])
+        outstanding = round(float(demand["total_due"]) - paid
+                            - pay["paid_amount"], 2)
+        mine = self.M.mines[demand["mine_id"]]
+        return {**rec, "mine_code": mine["mine_code"],
+                "total_due": demand["total_due"],
+                "outstanding_after": outstanding,
+                "settles_the_demand": outstanding <= 0}, 201
+
+    def _persist(self, key, rows):
+        if not rows:
+            return
+        try:
+            held = json.loads(self.FILINGS.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            if self.FILINGS.exists():
+                raise          # a corrupt file is not silently emptied
+            held = {}
+        held.setdefault(key, []).extend(
+            {k: (v.isoformat() if isinstance(v, date) else v)
+             for k, v in row.items()} for row in rows)
+        tmp = self.FILINGS.with_suffix(".tmp")
+        tmp.write_text(json.dumps(held, indent=1), encoding="utf-8")
+        os.replace(tmp, self.FILINGS)
+
+
 class StorageApi:
     """
     The document binaries, and whether anything can read a scan.
@@ -3923,18 +4141,31 @@ class Handler(BaseHTTPRequestHandler):
                                              f"{intake.MAX_BYTES}-byte limit"},
                                   413)
             raw = self.rfile.read(length) if length else b""
+            try:
+                fields, files = _parse_multipart(ctype, raw)
+            except Exception as e:                    # noqa: BLE001
+                return self._send({"detail": f"malformed upload: {e}"}, 400)
+            if not files:
+                return self._send({"detail": "the upload has no file part"}, 400)
+            _, filename, blob = files[0]
+
             if p == f"{B}/documents":
-                try:
-                    fields, files = _parse_multipart(ctype, raw)
-                except Exception as e:                # noqa: BLE001
-                    return self._send({"detail": f"malformed upload: {e}"}, 400)
-                if not files:
+                return self._send(*Handler.storage.upload(
+                    fields, filename, blob or b""))
+
+            if p == f"{B}/production/bulk":
+                name = (filename or "").lower()
+                if not name.endswith((".csv", ".xlsx")):
                     return self._send(
-                        {"detail": "the upload has no file part"}, 400)
-                _, filename, blob = files[0]
-                body, status = Handler.storage.upload(
-                    fields, filename, blob or b"")
-                return self._send(body, status)
+                        {"detail": "upload a .csv or .xlsx file"}, 400)
+                try:
+                    rows = (rtn.rows_from_csv(blob) if name.endswith(".csv")
+                            else rtn.rows_from_xlsx(blob))
+                except rtn.ReturnError as e:
+                    return self._send({"detail": str(e)}, 400)
+                return self._send(*Handler.filing.file_returns(
+                    rows, "bulk_upload"))
+
             return self._send({"detail": "Not found"}, 404)
 
         if length > 1_000_000:
@@ -3942,12 +4173,24 @@ class Handler(BaseHTTPRequestHandler):
         raw = self.rfile.read(length) if length else b"{}"
         try:
             body = json.loads(raw or b"{}")
-            if not isinstance(body, dict):
+            # A list is valid for POST /production, which files a batch of
+            # monthly returns; everything else needs an object and says so.
+            if not isinstance(body, (dict, list)):
+                raise ValueError("body must be a JSON object or a list")
+            if isinstance(body, list) and p != f"{B}/production":
                 raise ValueError("body must be a JSON object")
         except ValueError as e:
             return self._send({"detail": f"invalid JSON: {e}"}, 400)
 
         try:
+            if p == f"{B}/production":
+                rows = body if isinstance(body, list) else [body]
+                mode = "form" if len(rows) == 1 else "api"
+                return self._send(*Handler.filing.file_returns(body, mode))
+            if p == f"{B}/revenue/demands/generate":
+                return self._send(*Handler.filing.generate_demands(body))
+            if p == f"{B}/revenue/payments":
+                return self._send(*Handler.filing.record_payment(body))
             if p == f"{B}/enforcement/cases":
                 return self._send(Handler.cases.open_case(body), 201)
             m = re.fullmatch(rf"{B}/enforcement/cases/([\w.%/-]+)/events", p)
@@ -4073,6 +4316,7 @@ def main():
     Handler.cases = CaseApi(
         case_store.CaseStore(ROOT / "data" / "enforcement_cases.json"))
     Handler.storage = StorageApi(M)
+    Handler.filing = FilingApi(M)
     Handler.queue = QueueApi(ROOT / "data" / "review_queue.json")
     Handler.calibration = CalibrationApi(
         ROOT / "data" / "calibration.json")

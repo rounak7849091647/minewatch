@@ -6,6 +6,50 @@ joining would otherwise re-litigate it.
 
 ---
 
+## D12 · Royalty is defined once, in SQL, and the Python copy is held to it
+**2 Oct 2026 · correctness · found by moving the arithmetic**
+
+Production returns, royalty demands and payments can now be filed. Building
+that needed the demand arithmetic in a handler, and the arithmetic existed
+only inside `data/generate_seed.py` — so the choice was to copy it (D5 for the
+third time, after the grade-band rule and the audit-chain verifier) or to move
+it.
+
+**Moved.** `revenue.v_demand_basis` in `db/01_schema.sql` is the definition;
+the seed generator and `POST /api/v1/revenue/demands/generate` both insert
+straight from it. The refactor was proved inert: the regenerated seed's 1107
+demands fingerprint identically to the ones before it, so the view reproduces
+the old expression to the rupee.
+
+**What moving it uncovered.** `data/preview_server.py` had a second copy, and
+it was wrong. It charged all ten minerals at coal's rates — 14% ad valorem
+plus a flat ₹400/tonne cess — when four of them (Dolomite, Laterite,
+Limestone, Quartz) are charged a flat rate per tonne and none of the other
+nine owes the cess at all. Across the seeded register that overstated total
+demanded revenue by about 80%, ₹14,000 crore: limestone by 4.6×, laterite by
+5.1×. **Coal matched exactly**, which is why it survived — the one mineral
+anybody spot-checks was the one the constants were taken from.
+
+The same mistake sat in a third place: `/analytics/grade-slippage` multiplied
+every price gap by `0.14` in both backends, so Chromite (15%) and Manganese
+(5%) were wrong, and Limestone — whose royalty does not move with the notified
+price at all — carried a rupee figure for a shortfall that does not exist, in
+the one view whose output is meant to survive an appeal.
+
+**The preview still needs Python**, having no database to ask, so
+`api/royalty.py` exists — Decimal and `ROUND_HALF_UP`, because PostgreSQL
+rounds half away from zero and Python's `round()` rounds half to even.
+`data/check_royalty.py` recomputes **every** seeded demand with it and fails
+unless it matches the view to the paisa, across all ten minerals. Two
+implementations are tolerable only with something that compares them on real
+data; a worked example would have passed throughout.
+
+**A late return is not re-charged, and now says so.** A quarter's demand is
+UNIQUE on `(mine_id, period_start)`, so production filed after the demand was
+raised is never charged. `/revenue/demands/generate` reports those quarters
+and the uncharged tonnage rather than leaving a silent revenue leak. The
+supplementary-demand workflow is a decision, not a handler; see Still Open.
+
 ## D11 · No OCR engine is bundled; an unread page says so
 **2 Oct 2026 · scope · implements the write side of the repository**
 
@@ -252,7 +296,7 @@ one place and nothing has to be migrated.
 
 ## Still open
 
-All seven remain open, and one has been added. Four have moved since they were written, and the
+All seven remain open, and two have been added. Four have moved since they were written, and the
 "where it stands" column exists so none of them is decided on stale
 information — the commonest way a decision gets re-litigated here.
 
@@ -265,4 +309,5 @@ information — the commonest way a decision gets re-litigated here.
 | Band-edge convention for non-coal minerals (see D5) | before real royalty data | domain + Department | Unchanged, and still ahead of any real royalty figure. |
 | §16.4 evidence position on turnover and prior experience | **pre-award, blocking** | finance / BD | Unchanged. The only item here that blocks the bid rather than the build. |
 | Who approves a filed document, and on what evidence | SRS | Department | **New (D11).** Upload writes `status = 'pending_approval'` and there is no route that moves it. The states exist in `db/01_schema.sql`; the workflow and the authority to run it do not. |
+| Supplementary demands for production filed after a quarter closes | SRS | Department + finance | **New (D12).** A raised demand cannot be re-raised, so a late return's tonnes go uncharged. The platform reports the gap; who may raise a supplementary demand, and on what authority, is not an engineering question. |
 | Named owner of the model licence register | SRS | AI/ML + compliance | **May be moot.** D8 decided against an AI/ML service, so there is no model to license. Revisit only if that decision is reversed. |

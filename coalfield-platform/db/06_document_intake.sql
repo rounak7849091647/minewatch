@@ -65,23 +65,26 @@ CREATE POLICY extract_in_scope ON documents.extracted_field FOR INSERT
 -- A filed version is a record. The triggers refuse what the missing grants
 -- already refuse, because a grant can be re-granted by mistake and because
 -- the owner -- who is not subject to grants or policies -- runs migrations.
-CREATE OR REPLACE FUNCTION documents.refuse_rewrite() RETURNS TRIGGER AS $$
+-- In governance, not documents: db/07_revenue_intake.sql puts the same
+-- trigger on production returns, despatches, demands and payments, and one
+-- refusal that names whichever table was touched beats four that will drift.
+CREATE OR REPLACE FUNCTION governance.refuse_rewrite() RETURNS TRIGGER AS $$
 BEGIN
     RAISE EXCEPTION
-        '% is append-only: file a new version rather than editing %',
-        TG_TABLE_SCHEMA || '.' || TG_TABLE_NAME, OLD.id;
+        '% is append-only: supersede row % with a new record rather than '
+        'editing it', TG_TABLE_SCHEMA || '.' || TG_TABLE_NAME, OLD.id;
 END;
 $$ LANGUAGE plpgsql;
 
 DROP TRIGGER IF EXISTS trg_document_append_only ON documents.document;
 CREATE TRIGGER trg_document_append_only
     BEFORE UPDATE OR DELETE ON documents.document
-    FOR EACH ROW EXECUTE FUNCTION documents.refuse_rewrite();
+    FOR EACH ROW EXECUTE FUNCTION governance.refuse_rewrite();
 
 DROP TRIGGER IF EXISTS trg_document_page_append_only ON documents.document_page;
 CREATE TRIGGER trg_document_page_append_only
     BEFORE UPDATE OR DELETE ON documents.document_page
-    FOR EACH ROW EXECUTE FUNCTION documents.refuse_rewrite();
+    FOR EACH ROW EXECUTE FUNCTION governance.refuse_rewrite();
 
 -- documents.extracted_field deliberately has no such trigger. A page's text
 -- is what the page says and cannot improve; an extraction is this platform's

@@ -891,6 +891,64 @@ JOIN LATERAL (
 ) ag ON TRUE
 WHERE ag.basic_price > dg.basic_price;
 
+-- HOW A DEMAND IS COMPUTED. One definition, used by everything that raises
+-- one: the seed generator fills revenue.royalty_demand straight from this
+-- view, and so does POST /api/v1/revenue/demands/generate. The arithmetic
+-- lived only inside data/generate_seed.py until the API needed it, and
+-- copying it into a handler would have been DECISIONS.md D5 for the third
+-- time -- the grade-band rule and the audit-chain verifier were both written
+-- twice here, and both copies had drifted before anyone ran them together.
+--
+-- AD VALOREM, NOT A FLAT RATE. Coal royalty is a percentage of the notified
+-- price of the DECLARED grade band, which is what makes grade slippage cost
+-- money (see v_grade_slippage). Minerals charged per unit take the other
+-- branch. DMF and NMET are percentages OF ROYALTY, not of value, so they
+-- follow whichever branch applied; the cess is flat per tonne and rides on
+-- quantity alone.
+--
+-- QUARTERLY, keyed on the quarter the production period starts in, and due
+-- one month after the quarter closes.
+CREATE OR REPLACE VIEW revenue.v_demand_basis AS
+WITH q AS (
+    SELECT
+        p.mine_id,
+        date_trunc('quarter', p.period_start)::date AS period_start,
+        (date_trunc('quarter', p.period_start)
+            + interval '3 months - 1 day')::date    AS period_end,
+        SUM(p.rom_tonne)                            AS quantity_t,
+        mg.grade_id,
+        cg.basic_price,
+        mn.royalty_basis, mn.royalty_pct, mn.royalty_rate,
+        mn.dmf_pct, mn.nmet_pct, mn.cess_per_unit
+    FROM operations.production_period p
+    JOIN mine_master.mine m           ON m.id = p.mine_id
+    JOIN mine_master.mineral mn       ON mn.id = m.mineral_id
+    JOIN mine_master.mine_grade mg    ON mg.mine_id = p.mine_id AND mg.is_primary
+    JOIN mine_master.mineral_grade cg ON cg.id = mg.grade_id
+    GROUP BY p.mine_id, date_trunc('quarter', p.period_start), mg.grade_id,
+             cg.basic_price, mn.royalty_basis, mn.royalty_pct, mn.royalty_rate,
+             mn.dmf_pct, mn.nmet_pct, mn.cess_per_unit
+), r AS (
+    -- Royalty once, so the three figures that ride on it cannot disagree
+    -- with it by a rounding step.
+    SELECT q.*,
+           CASE WHEN q.royalty_basis = 'ad_valorem'
+                THEN q.quantity_t * q.basic_price * q.royalty_pct / 100.0
+                ELSE q.quantity_t * q.royalty_rate END AS royalty_raw
+    FROM q
+)
+SELECT
+    mine_id, period_start, period_end, quantity_t, grade_id, basic_price,
+    COALESCE(royalty_pct, 0)                            AS royalty_pct,
+    ROUND(royalty_raw, 2)                               AS royalty_amount,
+    ROUND(royalty_raw * dmf_pct  / 100.0, 2)            AS dmf_amount,
+    ROUND(royalty_raw * nmet_pct / 100.0, 2)            AS nmet_amount,
+    ROUND(quantity_t * cess_per_unit, 2)                AS cess_amount,
+    ROUND(royalty_raw * (1 + dmf_pct / 100.0 + nmet_pct / 100.0)
+          + quantity_t * cess_per_unit, 2)              AS total_due,
+    (period_start + interval '4 months')::date          AS due_date
+FROM r;
+
 -- Per-mine outstanding across all revenue heads.
 CREATE OR REPLACE VIEW revenue.v_outstanding AS
 SELECT

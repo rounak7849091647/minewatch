@@ -39,6 +39,7 @@ coalfield-platform/data/enforcement_cases_audit.json
 # What the preview server has had filed through it, and the bytes the
 # filesystem object store holds. Both are runtime state, not source.
 coalfield-platform/data/uploaded_documents.json
+coalfield-platform/data/filed_returns.json
 coalfield-platform/data/objects/
 # The review queue is one deployment's backlog, rebuilt by data/monitor.py.
 coalfield-platform/data/review_queue.json

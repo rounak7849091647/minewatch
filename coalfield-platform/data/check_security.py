@@ -17,8 +17,8 @@ WHAT IT PROVES, and why each one is worth a test.
     another district is not selectable directly either.
   * Sensitive layers need clearance, not just scope.
   * The application role cannot UPDATE or DELETE anything, anywhere.
-  * Document intake is scoped on the way in, and a filed version cannot be
-    rewritten by the application role.
+  * Document intake, production returns, royalty demands and payments are
+    all scoped on the way IN, and none of them can be rewritten once filed.
   * Enforcement works as the role the API actually connects as: cases are
     readable, a case can be opened and leaves its event and audit rows, and
     a district session cannot open one outside its districts.
@@ -417,6 +417,84 @@ def main():
             check(f"the application role cannot rewrite {label}", False,
                   f"refused, but not as expected: {type(e).__name__}: {e}")
 
+    # ---- 7b. production returns and revenue --------------------------
+    try:
+        with app.transaction():
+            cur = scoped(app, "district", str(district_id), "false")
+            cur.execute(
+                "INSERT INTO operations.production_period "
+                "(mine_id, period_start, period_end, rom_tonne, entry_mode, "
+                " created_by) VALUES (%s, '2099-01-01', '2099-01-31', 1, "
+                "'form', 'check_security') RETURNING id", (in_mine,))
+            check("a district session can file a return in its own district",
+                  cur.fetchone()[0] is not None)
+            raise _Rollback
+    except _Rollback:
+        pass
+    except psycopg.Error as e:
+        check("a district session can file a return in its own district",
+              False, f"{type(e).__name__}: {str(e).splitlines()[0]}")
+
+    try:
+        with app.transaction():
+            cur = scoped(app, "district", str(district_id), "false")
+            cur.execute(
+                "INSERT INTO operations.production_period "
+                "(mine_id, period_start, period_end, rom_tonne, entry_mode, "
+                " created_by) VALUES (%s, '2099-01-01', '2099-01-31', 1, "
+                "'form', 'check_security')", (out_mine,))
+        check("a district session cannot file a return elsewhere", False,
+              "the insert succeeded")
+    except psycopg.errors.InsufficientPrivilege:
+        check("a district session cannot file a return elsewhere", True)
+    except Exception as e:                                  # noqa: BLE001
+        check("a district session cannot file a return elsewhere", False,
+              f"refused, but not by the policy: {type(e).__name__}: {e}")
+
+    # A payment reaches its mine through the demand, so the policy has to
+    # follow the reference rather than look for a mine_id that is not there.
+    out_demand = one(ocur, """
+        SELECT d.id FROM revenue.royalty_demand d
+        JOIN mine_master.mine m ON m.id = d.mine_id
+        WHERE m.district_id <> %s LIMIT 1""", (district_id,))
+    if out_demand:
+        try:
+            with app.transaction():
+                cur = scoped(app, "district", str(district_id), "false")
+                cur.execute(
+                    "INSERT INTO revenue.payment "
+                    "(demand_id, paid_amount, paid_on, txn_ref) "
+                    "VALUES (%s, 1, '2026-01-01', 'check_security')",
+                    (out_demand,))
+            check("a district session cannot pay another district's demand",
+                  False, "the insert succeeded")
+        except psycopg.errors.InsufficientPrivilege:
+            check("a district session cannot pay another district's demand",
+                  True)
+        except Exception as e:                              # noqa: BLE001
+            check("a district session cannot pay another district's demand",
+                  False, f"refused, but not by the policy: "
+                         f"{type(e).__name__}: {e}")
+
+    for label, sql in (
+            ("operations.production_period",
+             "UPDATE operations.production_period SET rom_tonne = rom_tonne"),
+            ("revenue.royalty_demand",
+             "UPDATE revenue.royalty_demand SET total_due = total_due"),
+            ("revenue.payment", "DELETE FROM revenue.payment")):
+        try:
+            with app.transaction():
+                cur = scoped(app, "all", "", "true")
+                cur.execute(sql)
+            check(f"the application role cannot rewrite {label}", False,
+                  "the statement succeeded")
+        except (psycopg.errors.InsufficientPrivilege,
+                psycopg.errors.RaiseException):
+            check(f"the application role cannot rewrite {label}", True)
+        except Exception as e:                              # noqa: BLE001
+            check(f"the application role cannot rewrite {label}", False,
+                  f"refused, but not as expected: {type(e).__name__}: {e}")
+
     # ---- 7. the audit log ---------------------------------------------
     with app.transaction():
         cur = scoped(app, "all", "", "true")
@@ -462,7 +540,7 @@ def main():
     # Leave the database as found: the appended row is real audit history, so
     # it stays. Nothing else was committed.
     print()
-    if checks < 34:
+    if checks < 41:
         print(f"FAILED - only {checks} checks ran; this file should assert far more")
         return 1
     if failures:

@@ -50,7 +50,7 @@ jobs:
         # this ladder is built not to do.
         run: >
           pip install shapely sqlglot fastapi httpx "psycopg[binary]"
-          numpy rasterio pyproj pypdf python-multipart
+          numpy rasterio pyproj pypdf python-multipart openpyxl
 
       - name: Seed is internally consistent
         # Geometry closure, self-intersection, and the reverse check: every
@@ -97,6 +97,13 @@ jobs:
         # which would be indexed, match nothing, and make a search silently
         # incomplete.
         run: python data/check_intake.py
+
+      - name: A filing is refused for the reasons the database would refuse it
+        # And for the one it cannot: operations.production_period has no
+        # constraint requiring a period to be a calendar month, so a return
+        # for 15 Jan - 14 Feb satisfies every CHECK and lands in the wrong
+        # quarter, making its royalty demand wrong with nothing to show.
+        run: python data/check_returns.py
 
       - name: Routes and parameters match the frozen contract
         # contract/openapi.json is the specification the platform's Spring
@@ -295,6 +302,20 @@ jobs:
         # schemas that exist when it runs, and anything created later has to
         # bring its own.
         run: psql -h localhost -U coal -d minewatch -v ON_ERROR_STOP=1 -q -f db/06_document_intake.sql
+
+      - name: Load production and revenue intake
+        # Grants and INSERT policies for returns, demands and payments. The
+        # arithmetic is not in this file: revenue.v_demand_basis in
+        # 01_schema.sql is the one definition, and the step below proves the
+        # Python implementation the preview needs still agrees with it.
+        run: psql -h localhost -U coal -d minewatch -v ON_ERROR_STOP=1 -q -f db/07_revenue_intake.sql
+
+      - name: Royalty agrees between Python and SQL
+        # Every seeded demand, recomputed with api/royalty.py and compared to
+        # the view, to the paisa. The preview used to charge all ten minerals
+        # at coal's rate -- 14% ad valorem plus a 400/tonne cess that only
+        # coal owes -- and coal matched exactly, so a spot check passed.
+        run: python data/check_royalty.py --dsn "$DATABASE_URL"
 
       - name: Jurisdiction is enforced by the database
         # Proves an unscoped session reads nothing, a district-scoped one reads

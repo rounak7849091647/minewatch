@@ -41,6 +41,20 @@
     "title": "Body_document_upload_api_v1_documents_post",
     "type": "object"
    },
+   "Body_production_bulk_api_v1_production_bulk_post": {
+    "properties": {
+     "file": {
+      "format": "binary",
+      "title": "File",
+      "type": "string"
+     }
+    },
+    "required": [
+     "file"
+    ],
+    "title": "Body_production_bulk_api_v1_production_bulk_post",
+    "type": "object"
+   },
    "HTTPValidationError": {
     "properties": {
      "detail": {
@@ -464,7 +478,7 @@
   },
   "/api/v1/analytics/grade-slippage": {
    "get": {
-    "description": "Declared grade below third-party analysis.\n\nRoyalty is ad valorem on the notified price of the DECLARED grade band.\nDeclare a lower band than the coal actually assays and the royalty is\nshort-levied — computable to the rupee, per tonne, per consignment. This\nis a pure-arithmetic finding with no model in it, which is what makes it\nsurvivable in an appeal.",
+    "description": "Declared grade below third-party analysis.\n\nRoyalty is ad valorem on the notified price of the DECLARED grade band.\nDeclare a lower band than the coal actually assays and the royalty is\nshort-levied — computable to the rupee, per tonne, per consignment. This\nis a pure-arithmetic finding with no model in it, which is what makes it\nsurvivable in an appeal.\n\nAT THE MINERAL'S OWN RATE. This multiplied every price gap by 0.14 —\ncoal's rate — for all ten minerals. Chromite is 15% and Manganese is 5%,\nso both were wrong; and Limestone is not ad valorem at all, so its five\nslippage rows carried a rupee figure for a shortfall that does not exist,\nin the one view whose output is meant to survive an appeal. A per-unit\nmineral's royalty does not move with the notified price, so the shortfall\nis zero and the basis is reported alongside it rather than left implied.",
     "operationId": "grade_slippage_api_v1_analytics_grade_slippage_get",
     "parameters": [
      {
@@ -524,6 +538,9 @@
            "price_gap_per_t": {
             "type": "number"
            },
+           "royalty_basis": {
+            "type": "string"
+           },
            "royalty_short_per_t": {
             "type": "number"
            },
@@ -545,6 +562,7 @@
            "mine_id",
            "mine_name",
            "price_gap_per_t",
+           "royalty_basis",
            "royalty_short_per_t",
            "sampled_on"
           ],
@@ -9364,6 +9382,60 @@
     "summary": "Stac Search"
    }
   },
+  "/api/v1/production": {
+   "post": {
+    "description": "File monthly production returns. One object, or a list of them.\n\nThe figures land in operations.production_period, which\nv_stripping_anomaly, v_despatch_reconciliation and revenue.v_demand_basis\nall read -- so a return filed here is a royalty demand that can be raised\nand an anomaly that can be detected, rather than a number in a form.",
+    "operationId": "production_file_api_v1_production_post",
+    "responses": {
+     "201": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     }
+    },
+    "summary": "Production File"
+   }
+  },
+  "/api/v1/production/bulk": {
+   "post": {
+    "description": "The same filing, from the spreadsheet a department already keeps.\n\nCSV and .xlsx, because \"export to CSV first\" is a step that gets skipped\nand a column that gets mangled. Headings are matched case- and\nseparator-insensitively against api/returns.py's table, and an unknown\nheading is REFUSED by name rather than ignored -- a misspelt \"rom_tonnes\"\nthat silently files zeros is the failure this is written against.",
+    "operationId": "production_bulk_api_v1_production_bulk_post",
+    "requestBody": {
+     "content": {
+      "multipart/form-data": {
+       "schema": {
+        "$ref": "#/components/schemas/Body_production_bulk_api_v1_production_bulk_post"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "201": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Production Bulk"
+   }
+  },
   "/api/v1/real-sites": {
    "get": {
     "operationId": "real_sites_api_v1_real_sites_get",
@@ -9915,6 +9987,40 @@
      }
     },
     "summary": "States"
+   }
+  },
+  "/api/v1/revenue/demands/generate": {
+   "post": {
+    "description": "Raise the royalty demands a mine's filed production implies.\n\nTHE ARITHMETIC IS NOT HERE AND MUST NOT BE. revenue.v_demand_basis in\ndb/01_schema.sql is the one definition of what a quarter owes -- ad\nvalorem on the notified price of the declared band or a flat rate per\nunit, DMF and NMET riding on royalty, a flat per-unit cess -- and\ndata/generate_seed.py fills the table from the same view. A copy of that\nCASE expression in this handler is DECISIONS.md D5 for the third time.\n\nAlready-raised quarters are reported, not re-raised: a demand that has\nbeen served is a demand.",
+    "operationId": "revenue_generate_demands_api_v1_revenue_demands_generate_post",
+    "responses": {
+     "201": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     }
+    },
+    "summary": "Revenue Generate Demands"
+   }
+  },
+  "/api/v1/revenue/payments": {
+   "post": {
+    "description": "Record a payment against a raised demand. Recording, not taking: this\nplatform never touches money, and the treasury reference is the evidence.",
+    "operationId": "revenue_record_payment_api_v1_revenue_payments_post",
+    "responses": {
+     "201": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     }
+    },
+    "summary": "Revenue Record Payment"
    }
   },
   "/api/v1/spatial/analysis/buffer": {
