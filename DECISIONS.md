@@ -6,6 +6,39 @@ joining would otherwise re-litigate it.
 
 ---
 
+## D10 · A case's jurisdiction is its subject's; an unresolvable subject is state-wide
+**2 Oct 2026 · security · found by running the stack**
+
+`enforcement` is created in `db/05_enforcement.sql`, which runs *after*
+`04_security.sql` has already granted on the schemas that existed then. So the
+schema shipped with no grants at all: `minewatch_app` could not count the
+cases, and every enforcement route answered 500 against a real database. The
+file-backed store in `api/case_store.py` has no grants to get wrong, and
+`check_cases.py` tests that one, so the ladder was green throughout. **A
+feature can be fully implemented, fully tested, and fully broken at once.**
+
+Granting access forced a question the schema had deferred. `subject_id` is
+deliberately not a foreign key — a case can be raised against a lease from an
+imported register with no seeded mine behind it — so a case about a lease has
+no district to compare a claim against.
+
+**Decided: resolve the subject to a mine where possible; where not, the case
+is visible to `scope = 'all'` only.** The two failure modes are opposite and
+both bad — show it to everyone and an Odisha officer reads Telangana's
+enforcement file; show it to nobody and a real finding becomes unactionable.
+State-wide scope keeps it actionable by the officers who could have acted on
+it anyway. Reversing this means changing one function,
+`enforcement.subject_in_scope()`.
+
+**UPDATE is granted per column.** Advancing a case is an UPDATE guarded by a
+trigger, so the privilege cannot be withheld; it is narrowed to the four
+columns an advance moves. `evidence`, `opened_by`, `opened_at`, `subject_id`
+and `finding_kind` are not writable by the application role at all, so the
+frozen-evidence rule is now a privilege as well as a trigger.
+
+`check_security.py` grew seven assertions against the enforcement schema as
+the role the API connects as — the rung whose absence let this through.
+
 ## D9 · The Java delivery API starts with /ref, and Kong decides what has moved
 **2 Oct 2026 · architecture · implements D4**
 

@@ -3012,9 +3012,12 @@ def enforcement_cases(state: Optional[str] = None,
                       limit: int = Query(200, ge=1, le=1000)):
     rows = fetch("""
         SELECT * FROM enforcement.v_case_summary
-        WHERE (%s IS NULL OR state = %s)
-          AND (%s IS NULL OR subject_id = %s)
-          AND (%s IS NULL OR assigned_to = %s)
+        -- The casts are load-bearing; see the note on enforcement_audit.
+        -- Unfiltered -- which is how the portal opens this page -- all three
+        -- parameters are NULL and PostgreSQL cannot type them.
+        WHERE (%s::text IS NULL OR state = %s::text)
+          AND (%s::text IS NULL OR subject_id = %s::text)
+          AND (%s::text IS NULL OR assigned_to = %s::text)
         ORDER BY opened_at DESC
         LIMIT %s
     """, (state, state, subject_id, subject_id, assigned_to, assigned_to,
@@ -3053,7 +3056,12 @@ def enforcement_audit(case_id: Optional[str] = None,
                occurred_at, prev_hash, row_hash
         FROM governance.audit_log
         WHERE entity = 'enforcement.case'
-          AND (%s IS NULL OR entity_id = %s)
+          -- Cast required. Unfiltered, both parameters are NULL, and
+          -- PostgreSQL cannot infer a type for `$1 IS NULL` on its own --
+          -- it raises "could not determine data type of parameter $1" and
+          -- the route 500s for every caller who did not pass a case_id,
+          -- which is the portal's default view of the audit trail.
+          AND (%s::text IS NULL OR entity_id = %s::text)
         ORDER BY id DESC
         LIMIT %s
     """, (case_id, case_id, limit))}

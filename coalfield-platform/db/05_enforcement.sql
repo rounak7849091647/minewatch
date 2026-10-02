@@ -226,3 +226,126 @@ SELECT c.case_id, c.subject_type, c.subject_id, c.finding_kind,
 -- functions computing the same digest is the grade-band mistake (DECISIONS.md
 -- D5) in a new place, and the copies had already drifted in their wording
 -- before anyone ran them together.
+
+
+-- ---------------------------------------------------------------------
+-- Privileges and jurisdiction
+--
+-- THIS SECTION WAS MISSING, and everything above it was dead against a real
+-- database. 04_security.sql grants on the schemas that existed when it ran,
+-- and `enforcement` is created here, after it -- so minewatch_app had no
+-- USAGE on this schema at all and every enforcement route answered
+-- `permission denied for schema enforcement`. It was not noticed because the
+-- only test of this feature, data/check_cases.py, exercises the file-backed
+-- store in api/case_store.py, which has no grants to get wrong. A feature can
+-- be fully implemented, fully tested, and fully broken at the same time.
+--
+-- UPDATE IS GRANTED PER COLUMN, NOT PER TABLE. Advancing a case is an UPDATE
+-- on this table -- the trigger above is what writes the event row and refuses
+-- an illegal transition -- so the privilege cannot be withheld entirely. It
+-- can be narrowed to the four columns an advance actually moves, which puts
+-- the frozen-evidence rule behind a privilege as well as a trigger: evidence,
+-- opened_by, opened_at, subject_id and finding_kind are not writable by this
+-- role at all, so a statement that tried would be refused by PostgreSQL
+-- before any trigger had an opinion.
+--
+-- NOTHING IS GRANTED DELETE. A case is closed or dismissed, never removed.
+-- ---------------------------------------------------------------------
+
+GRANT USAGE ON SCHEMA enforcement TO minewatch_app;
+
+GRANT SELECT ON enforcement.case, enforcement.case_event,
+                enforcement.transition, enforcement.v_case_summary
+    TO minewatch_app;
+
+GRANT INSERT ON enforcement.case, enforcement.case_event TO minewatch_app;
+GRANT UPDATE (state, assigned_to, note, closed_at) ON enforcement.case
+    TO minewatch_app;
+GRANT USAGE, SELECT ON SEQUENCE enforcement.case_id_seq,
+                                enforcement.case_event_id_seq
+    TO minewatch_app;
+
+
+-- A case's jurisdiction is its subject's, and the subject is deliberately not
+-- a foreign key (see the table comment), so this resolves it by the
+-- identifier the portal actually sends: web/src/Worklist.jsx opens cases with
+-- a mine_code, web/src/ReviewQueue.jsx with a lease id.
+--
+-- A SUBJECT THAT DOES NOT RESOLVE TO A SEEDED MINE IS VISIBLE TO 'all' ONLY.
+-- A lease from an imported register has no district to compare against, and
+-- the two wrong answers are opposite: show it to everyone and an Odisha
+-- officer reads Telangana's enforcement file; show it to no one and a real
+-- finding becomes unactionable. Restricting it to state-wide scope keeps it
+-- actionable by the officers who could act on it anyway.
+--
+-- SECURITY DEFINER for the reason governance.mine_in_scope() is: it reads
+-- mine_master.mine, which is itself policed, and an invoker-rights function
+-- called from a policy recurses.
+CREATE OR REPLACE FUNCTION enforcement.subject_in_scope(s_type TEXT, s_id TEXT)
+RETURNS BOOLEAN LANGUAGE sql STABLE SECURITY DEFINER AS $$
+    SELECT CASE
+        WHEN governance.current_scope() = 'all' THEN true
+        WHEN s_type <> 'mine' THEN false
+        ELSE EXISTS (
+            SELECT 1 FROM mine_master.mine m
+             WHERE (m.mine_code = s_id OR m.system_id = s_id)
+               AND governance.in_scope(m.district_id))
+    END;
+$$;
+REVOKE ALL ON FUNCTION enforcement.subject_in_scope(TEXT, TEXT) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION enforcement.subject_in_scope(TEXT, TEXT) TO minewatch_app;
+
+ALTER TABLE enforcement.case ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS scope_by_subject ON enforcement.case;
+CREATE POLICY scope_by_subject ON enforcement.case FOR SELECT
+    USING (enforcement.subject_in_scope(subject_type, subject_id));
+
+-- The same test on the way in. Without it an officer could open a case
+-- against a mine in a district they cannot read, and then not be able to see
+-- the case they had just opened.
+DROP POLICY IF EXISTS open_in_scope ON enforcement.case;
+CREATE POLICY open_in_scope ON enforcement.case FOR INSERT
+    WITH CHECK (enforcement.subject_in_scope(subject_type, subject_id));
+
+-- And on the way through. Without a FOR UPDATE policy the advance is refused
+-- outright, because a table with RLS enabled permits only what a policy
+-- allows: SELECT and INSERT policies do not imply one.
+DROP POLICY IF EXISTS advance_in_scope ON enforcement.case;
+CREATE POLICY advance_in_scope ON enforcement.case FOR UPDATE
+    USING (enforcement.subject_in_scope(subject_type, subject_id))
+    WITH CHECK (enforcement.subject_in_scope(subject_type, subject_id));
+
+-- Events inherit the case's jurisdiction. No SECURITY DEFINER needed: this
+-- reads enforcement.case, a different table from the one being policed, so
+-- its own policy applies and does the work.
+ALTER TABLE enforcement.case_event ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS scope_by_case ON enforcement.case_event;
+CREATE POLICY scope_by_case ON enforcement.case_event FOR SELECT
+    USING (EXISTS (SELECT 1 FROM enforcement.case c
+                    WHERE c.case_id = case_event.case_id));
+
+DROP POLICY IF EXISTS append_in_scope ON enforcement.case_event;
+CREATE POLICY append_in_scope ON enforcement.case_event FOR INSERT
+    WITH CHECK (EXISTS (SELECT 1 FROM enforcement.case c
+                         WHERE c.case_id = case_event.case_id));
+
+
+-- THE VIEW MUST READ AS ITS CALLER. 04_security.sql sets security_invoker on
+-- every view in the application schemas, by loop, and explains at length why:
+-- a view is owned by the table owner, the owner is not subject to RLS, so a
+-- view over a policed table serves every district while the policy underneath
+-- tests green. That loop cannot have covered this schema -- 04 runs first, and
+-- enforcement.v_case_summary did not exist yet -- so the same loop runs again
+-- here. It was not a hypothetical: before this ran, a Field Officer calling
+-- /api/v1/enforcement/cases was served a total that counted every district's
+-- cases, while by_state, read from the table directly, correctly showed none.
+DO $v$
+DECLARE v RECORD;
+BEGIN
+    FOR v IN SELECT schemaname, viewname FROM pg_views
+              WHERE schemaname = 'enforcement' LOOP
+        EXECUTE format('ALTER VIEW %I.%I SET (security_invoker = true)',
+                       v.schemaname, v.viewname);
+    END LOOP;
+END
+$v$;
