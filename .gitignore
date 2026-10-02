@@ -101,3 +101,7 @@ coalfield-platform/cloudflare/minewatch-dist.zip
 # decide it belongs. Kept on disk, out of the repo. To publish it deliberately:
 #   git add -f gis/Technical_Bid_DMG_GIS_FINAL.pdf
 gis/Technical_Bid_DMG_GIS_FINAL.pdf
+
+# --------------------------------------------------------------- java build
+# Maven output. The jar is 28 MB and rebuilds from source in a minute.
+coalfield-platform/java-api/target/

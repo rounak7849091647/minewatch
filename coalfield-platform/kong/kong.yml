@@ -40,6 +40,29 @@ consumers:
 __PUBLIC_KEY__
 
 services:
+  # THE DELIVERY API, and the mechanism D4 describes. Routes that have moved
+  # to Java are listed here by path; everything else falls through to
+  # minewatch-api below. Kong matches the LONGEST prefix first, so
+  # /api/v1/ref wins over /api/v1 without either knowing about the other —
+  # and moving a route back is deleting a line here, not a deploy.
+  #
+  # The jwt plugin is on this route for the same reason it is on api-v1: a
+  # service-level plugin would also cover a health route, which is how the
+  # portal's own liveness probe got refused the first time this was wired up.
+  - name: minewatch-java
+    url: http://java-api:8090
+    routes:
+      - name: java-ref
+        paths:
+          - /api/v1/ref
+        strip_path: false
+        plugins:
+          - name: jwt
+            config:
+              key_claim_name: iss
+              claims_to_verify:
+                - exp
+
   - name: minewatch-api
     url: http://api:8000
     routes:
