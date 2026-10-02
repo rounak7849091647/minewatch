@@ -48,9 +48,18 @@ jobs:
         # it without the raster stack -- and a check that skipped itself
         # when an import failed would pass vacuously, which is the one thing
         # this ladder is built not to do.
+        #
+        # THE API'S OWN DEPENDENCIES COME FROM api/requirements.txt, not from
+        # a list repeated here. They were listed by hand in all three jobs
+        # until adding python-multipart to the file and not to two of the
+        # lines broke both of them at once: FastAPI raises "Form data
+        # requires python-multipart to be installed" the moment a route
+        # declares a form field, so the API would not start at all. A
+        # dependency list copied three times drifts on the first change.
+        # Only what the CHECKS need beyond the API is named below.
         run: >
-          pip install shapely sqlglot fastapi httpx "psycopg[binary]"
-          numpy rasterio pyproj pypdf python-multipart openpyxl
+          pip install -r api/requirements.txt
+          shapely sqlglot httpx numpy rasterio pyproj
 
       - name: Seed is internally consistent
         # Geometry closure, self-intersection, and the reverse check: every
@@ -251,7 +260,10 @@ jobs:
           cache: pip
 
       - name: Install
-        run: pip install fastapi uvicorn "psycopg[binary]" shapely
+        # From the API's own file: this job runs api/main.py itself, so
+        # anything the service imports has to be here. See the note in the
+        # static job on why this is not a hand-written list.
+        run: pip install -r api/requirements.txt shapely
 
       - name: Load schema
         run: psql -h localhost -U coal -d minewatch -v ON_ERROR_STOP=1 -q -f db/01_schema.sql
@@ -400,8 +412,11 @@ jobs:
         # --base` is not: it compares the FROZEN routes against the live ones
         # by importing api/main.py, so it needs what the API imports even
         # though the API it is checking runs in a container. The first run of
-        # that step failed here with ModuleNotFoundError: psycopg.
-        run: pip install fastapi uvicorn "psycopg[binary]" shapely
+        # that step failed here with ModuleNotFoundError: psycopg, and
+        # later with RuntimeError: Form data requires python-multipart --
+        # both times because this was a hand-written copy of a list that
+        # already exists in api/requirements.txt.
+        run: pip install -r api/requirements.txt shapely
 
       - name: Build and start
         run: docker compose up -d --build
