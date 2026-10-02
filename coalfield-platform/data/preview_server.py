@@ -72,6 +72,7 @@ import grades as grade_rule  # noqa: E402
 import watch  # noqa: E402
 import cases as cases_mod  # noqa: E402
 import objectstore  # noqa: E402
+import intake  # noqa: E402
 import ocr  # noqa: E402
 import case_store  # noqa: E402
 
@@ -3335,6 +3336,125 @@ class StorageApi:
                  "why_not": self._store_error}
         return {"object_store": store, "ocr": ocr.status()}
 
+    # The JSON this server's uploads live in, beside the case store and for
+    # the same reason: a preview that forgets what was filed the moment it
+    # restarts is not a repository, and the seeded dump must not be edited --
+    # it is regenerated.
+    UPLOADS = ROOT / "data" / "uploaded_documents.json"
+
+    def upload(self, fields, filename, blob):
+        """
+        File a document. The counterpart of api/main.py's POST /documents.
+
+        THE RULES ARE NOT RESTATED HERE. What may be uploaded, and what its
+        pages mean, come from api/intake.py; the key and the bytes go through
+        api/objectstore.py. Both backends call the same two modules, so there
+        is one definition of "a scan this platform cannot read" rather than
+        two that drift. What differs is only where the rows land: rows in
+        PostgreSQL there, JSON here.
+
+        NO JURISDICTION IS APPLIED, because this server has no identity to
+        apply one with -- see the note on the health endpoint. The PostGIS
+        backend refuses an out-of-district upload in db/06_document_intake.sql,
+        and that is the one that is deployed.
+        """
+        M = self.M
+        if self._store is None:
+            return {"detail": f"no object store is configured: "
+                              f"{self._store_error}"}, 503
+
+        category = (fields.get("category") or "").strip()
+        title = (fields.get("title") or "").strip()
+        mine_code = (fields.get("mine_code") or "").strip()
+        if not category or not title:
+            return {"detail": "category and title are both required"}, 400
+
+        try:
+            ext, media = intake.validate(filename, len(blob))
+        except intake.IntakeError as e:
+            return {"detail": str(e)}, 400
+
+        mine = next((m for m in M.mines.values()
+                     if m.get("mine_code") == mine_code), None)
+        if mine is None:
+            return {"detail": f"no mine {mine_code!r}"}, 404
+
+        valid_until = None
+        if fields.get("valid_until"):
+            try:
+                valid_until = date.fromisoformat(fields["valid_until"].strip())
+            except ValueError:
+                return {"detail": f"valid_until {fields['valid_until']!r} is "
+                                  f"not a date in YYYY-MM-DD form"}, 400
+
+        version = 1 + max(
+            [d["version"] for d in M.docs
+             if d["mine_id"] == mine["id"] and d.get("category") == category
+             and d.get("title") == title] or [0])
+        doc_id = 1 + max([d["id"] for d in M.docs] or [0])
+
+        tmp = ROOT / "data" / f".upload-{doc_id}{ext}"
+        try:
+            tmp.write_bytes(blob)
+            try:
+                read = intake.read(tmp, ext)
+            except intake.IntakeError as e:
+                return {"detail": str(e)}, 400
+            key = objectstore.key_for(mine_code=mine["mine_code"],
+                                      document_id=doc_id, version=version,
+                                      filename=filename)
+            stored = self._store.put(key, str(tmp))
+        except objectstore.ObjectStoreError as e:
+            return {"detail": f"the document was not stored: {e}"}, 502
+        finally:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+
+        doc = {"id": doc_id, "mine_id": mine["id"], "category": category,
+               "title": title, "object_key": key, "version": version,
+               "status": "pending_approval", "valid_until": valid_until,
+               "page_count": read["page_count"],
+               "ocr_status": read["ocr_status"],
+               "ocr_engine": read["ocr_engine"],
+               "uploaded_by": "preview", "uploaded_at": None}
+        pages = [{"id": doc_id * 1000 + pg["page_no"], "document_id": doc_id,
+                  "page_no": pg["page_no"], "text": pg["text"],
+                  "ocr_confidence": pg["ocr_confidence"]}
+                 for pg in read["pages"]]
+
+        # Into the live model, so search, /documents/{id} and the file route
+        # see it without a restart.
+        M.docs.append(doc)
+        M.docs_by_id[doc_id] = doc
+        M.docs_by_mine.setdefault(mine["id"], []).append(doc)
+        M.doc_pages.extend(pages)
+        M.pages_by_doc[doc_id] = pages
+
+        self._persist(doc, pages)
+        out = dict(doc)
+        out.update({"bytes": stored["bytes"], "sha256": stored["sha256"],
+                    "media_type": media, "pages_stored": read["page_count"],
+                    "note": read["note"]})
+        return out, 201
+
+    def _persist(self, doc, pages):
+        """Append to the uploads file, atomically. A restart keeps the filing."""
+        try:
+            held = json.loads(self.UPLOADS.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            if self.UPLOADS.exists():
+                raise          # a corrupt file is not silently emptied
+            held = {"documents": [], "pages": []}
+        held["documents"].append({**doc, "valid_until":
+                                  doc["valid_until"].isoformat()
+                                  if doc["valid_until"] else None})
+        held["pages"].extend(pages)
+        tmp = self.UPLOADS.with_suffix(".tmp")
+        tmp.write_text(json.dumps(held, indent=1), encoding="utf-8")
+        os.replace(tmp, self.UPLOADS)
+
     def document_file(self, doc_id):
         d = self.M.docs_by_id.get(doc_id)
         if not d:
@@ -3791,6 +3911,32 @@ class Handler(BaseHTTPRequestHandler):
             return self._send({"detail": "Not found"}, 404)
 
         length = int(self.headers.get("Content-Length") or 0)
+        ctype = self.headers.get("Content-Type") or ""
+
+        # A file arrives as multipart, and only one route takes one. The
+        # equality test is also how data/check_api_parity.py learns that this
+        # server offers the route: it reads this file for exactly that shape,
+        # and a route it cannot see is a route it cannot hold to parity.
+        if ctype.startswith("multipart/form-data"):
+            if length > intake.MAX_BYTES:
+                return self._send({"detail": f"the upload exceeds the "
+                                             f"{intake.MAX_BYTES}-byte limit"},
+                                  413)
+            raw = self.rfile.read(length) if length else b""
+            if p == f"{B}/documents":
+                try:
+                    fields, files = _parse_multipart(ctype, raw)
+                except Exception as e:                # noqa: BLE001
+                    return self._send({"detail": f"malformed upload: {e}"}, 400)
+                if not files:
+                    return self._send(
+                        {"detail": "the upload has no file part"}, 400)
+                _, filename, blob = files[0]
+                body, status = Handler.storage.upload(
+                    fields, filename, blob or b"")
+                return self._send(body, status)
+            return self._send({"detail": "Not found"}, 404)
+
         if length > 1_000_000:
             return self._send({"detail": "body too large"}, 413)
         raw = self.rfile.read(length) if length else b"{}"
@@ -3813,6 +3959,36 @@ class Handler(BaseHTTPRequestHandler):
             return self._send({"detail": f"{type(e).__name__}: {e}"}, 500)
 
         return self._send({"detail": "Not found"}, 404)
+
+
+def _parse_multipart(content_type, raw):
+    """
+    Form fields and files out of a multipart/form-data body.
+
+    email.parser rather than a hand-rolled split on the boundary: boundary
+    handling has edge cases (a boundary-like string inside a PDF, CRLF versus
+    LF, quoted filenames with semicolons) and getting them wrong on a parser
+    that accepts uploads is the kind of bug that is found by someone else.
+    The stdlib has one that is maintained; `cgi.FieldStorage`, which used to
+    be the obvious answer, was removed in Python 3.13.
+    """
+    import email
+    header = (f"Content-Type: {content_type}\r\nMIME-Version: 1.0\r\n\r\n")
+    msg = email.message_from_bytes(header.encode() + raw)
+    if not msg.is_multipart():
+        raise ValueError("body is not multipart")
+    fields, files = {}, []
+    for part in msg.walk():
+        if part.get_content_maintype() == "multipart":
+            continue
+        name = part.get_param("name", header="content-disposition")
+        filename = part.get_param("filename", header="content-disposition")
+        payload = part.get_payload(decode=True)
+        if filename:
+            files.append((name, filename, payload))
+        elif name:
+            fields[name] = (payload or b"").decode("utf-8", "replace")
+    return fields, files
 
 
 def _warn_if_static_bundle():

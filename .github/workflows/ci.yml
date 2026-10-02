@@ -50,7 +50,7 @@ jobs:
         # this ladder is built not to do.
         run: >
           pip install shapely sqlglot fastapi httpx "psycopg[binary]"
-          numpy rasterio pyproj
+          numpy rasterio pyproj pypdf python-multipart
 
       - name: Seed is internally consistent
         # Geometry closure, self-intersection, and the reverse check: every
@@ -90,6 +90,13 @@ jobs:
         # skipped; this catches it in seconds, and also holds the demo users'
         # claims to what check_gateway.py logs in with.
         run: python data/check_gateway.py --static-only
+
+      - name: Document intake refuses the right files
+        # And, more importantly, admits what it could not read: a page whose
+        # text was not obtained is stored NULL, never as an empty string,
+        # which would be indexed, match nothing, and make a search silently
+        # incomplete.
+        run: python data/check_intake.py
 
       - name: Routes and parameters match the frozen contract
         # contract/openapi.json is the specification the platform's Spring
@@ -280,6 +287,14 @@ jobs:
         # the client is. Applied after the security policies, because the
         # audit log it writes into is created there.
         run: psql -h localhost -U coal -d minewatch -v ON_ERROR_STOP=1 -q -f db/05_enforcement.sql
+
+      - name: Load document intake
+        # Grants and INSERT policies for the document repository. Applied
+        # after 05 so the ordering here matches the one Docker's initdb uses,
+        # which is the ordering the grants depend on: 04 grants on the
+        # schemas that exist when it runs, and anything created later has to
+        # bring its own.
+        run: psql -h localhost -U coal -d minewatch -v ON_ERROR_STOP=1 -q -f db/06_document_intake.sql
 
       - name: Jurisdiction is enforced by the database
         # Proves an unscoped session reads nothing, a district-scoped one reads

@@ -17,6 +17,8 @@ WHAT IT PROVES, and why each one is worth a test.
     another district is not selectable directly either.
   * Sensitive layers need clearance, not just scope.
   * The application role cannot UPDATE or DELETE anything, anywhere.
+  * Document intake is scoped on the way in, and a filed version cannot be
+    rewritten by the application role.
   * Enforcement works as the role the API actually connects as: cases are
     readable, a case can be opened and leaves its event and audit rows, and
     a district session cannot open one outside its districts.
@@ -343,6 +345,78 @@ def main():
             check(f"the application role cannot write to {table}", False,
                   f"refused, but not as a privilege error: {type(e).__name__}: {e}")
 
+    # ---- 7. document intake ------------------------------------------
+    #
+    # db/06_document_intake.sql, asserted as the role the API connects as --
+    # the rung whose absence let the enforcement schema ship ungranted.
+    in_mine = one(ocur, "SELECT id FROM mine_master.mine WHERE district_id = %s "
+                        "LIMIT 1", (district_id,))
+    try:
+        with app.transaction():
+            cur = scoped(app, "district", str(district_id), "false")
+            cur.execute(
+                "INSERT INTO documents.document "
+                "(mine_id, category, title, object_key, version, status, "
+                " page_count, ocr_status, uploaded_by) "
+                "VALUES (%s, 'Mining Plan', 'check_security probe', "
+                "'documents/probe/1/v1.pdf', 1, 'pending_approval', 1, "
+                "'ocr_required', 'check_security') RETURNING id",
+                (in_mine,))
+            doc = cur.fetchone()[0]
+            cur.execute(
+                "INSERT INTO documents.document_page "
+                "(document_id, page_no, text, ocr_confidence) "
+                "VALUES (%s, 1, NULL, NULL)", (doc,))
+            check("a district session can file a document in its own district",
+                  doc is not None)
+            check("and can attach a page to it",
+                  one(cur, "SELECT count(*) FROM documents.document_page "
+                           "WHERE document_id = %s", (doc,)) == 1)
+            raise _Rollback
+    except _Rollback:
+        pass
+    except psycopg.Error as e:
+        check("a district session can file a document in its own district",
+              False, f"{type(e).__name__}: {str(e).splitlines()[0]}")
+
+    out_mine = one(ocur, "SELECT id FROM mine_master.mine WHERE district_id <> %s "
+                         "LIMIT 1", (district_id,))
+    try:
+        with app.transaction():
+            cur = scoped(app, "district", str(district_id), "false")
+            cur.execute(
+                "INSERT INTO documents.document "
+                "(mine_id, category, title, object_key, version, status, "
+                " page_count, ocr_status, uploaded_by) "
+                "VALUES (%s, 'Mining Plan', 'out of scope', "
+                "'documents/probe/2/v1.pdf', 1, 'pending_approval', 1, "
+                "'ocr_required', 'check_security')", (out_mine,))
+        check("a district session cannot file a document elsewhere", False,
+              "the insert succeeded")
+    except psycopg.errors.InsufficientPrivilege:
+        check("a district session cannot file a document elsewhere", True)
+    except Exception as e:                                  # noqa: BLE001
+        check("a district session cannot file a document elsewhere", False,
+              f"refused, but not by the policy: {type(e).__name__}: {e}")
+
+    # A filed version is a record: superseded by a new version, never edited.
+    for label, sql in (("documents.document",
+                        "UPDATE documents.document SET title = title"),
+                       ("documents.document_page",
+                        "DELETE FROM documents.document_page")):
+        try:
+            with app.transaction():
+                cur = scoped(app, "all", "", "true")
+                cur.execute(sql)
+            check(f"the application role cannot rewrite {label}", False,
+                  "the statement succeeded")
+        except (psycopg.errors.InsufficientPrivilege,
+                psycopg.errors.RaiseException):
+            check(f"the application role cannot rewrite {label}", True)
+        except Exception as e:                              # noqa: BLE001
+            check(f"the application role cannot rewrite {label}", False,
+                  f"refused, but not as expected: {type(e).__name__}: {e}")
+
     # ---- 7. the audit log ---------------------------------------------
     with app.transaction():
         cur = scoped(app, "all", "", "true")
@@ -388,7 +462,7 @@ def main():
     # Leave the database as found: the appended row is real audit history, so
     # it stays. Nothing else was committed.
     print()
-    if checks < 29:
+    if checks < 34:
         print(f"FAILED - only {checks} checks ran; this file should assert far more")
         return 1
     if failures:

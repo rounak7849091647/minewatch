@@ -18,19 +18,22 @@ import hashlib
 import json
 import os
 import sys
+import tempfile
 from contextlib import contextmanager
 from decimal import Decimal
 from typing import Optional
 
 import psycopg
 from psycopg.rows import dict_row
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import (FastAPI, File, Form, HTTPException, Query, Request,
+                     UploadFile)
 from fastapi.middleware.cors import CORSMiddleware
 
 import identity
 import cases
 import objectstore
 import ocr
+import intake
 
 DSN = os.environ.get(
     "DATABASE_URL",
@@ -3280,6 +3283,177 @@ def document_file(document_id: int):
             "Content-Length": str(meta["bytes"]),
             "Cache-Control": "no-store, must-revalidate",
         })
+
+
+@app.post("/api/v1/documents", status_code=201)
+async def document_upload(file: UploadFile = File(...),
+                          mine_code: str = Form(...),
+                          category: str = Form(...),
+                          title: str = Form(...),
+                          valid_until: Optional[str] = Form(None)):
+    """
+    File a document against a mine.
+
+    THE ORDER OF OPERATIONS IS THE DESIGN. The rows go in first, inside a
+    transaction, and the bytes are written last, before the commit. Put the
+    bytes first and a failed INSERT -- an officer uploading into a district
+    they cannot read, say -- leaves an object nobody can reach and nothing
+    refers to, and api/objectstore.py has no delete to tidy it with, on
+    purpose: an evidence store that can remove objects is an evidence store
+    that can be made to. This way the only lost race is a store write that
+    succeeds and a commit that then fails, which leaves an orphan object and
+    no false record, rather than a record pointing at nothing.
+
+    WHAT THE DATABASE DECIDES, NOT THIS HANDLER. The mine lookup goes through
+    the same policies as every other read, so a mine outside the caller's
+    districts is simply not found -- and db/06_document_intake.sql's INSERT
+    policy refuses the write as well, so the handler could be wrong about the
+    lookup and the row still would not land.
+    """
+    actor = _actor()
+    if _STORE is None:
+        raise HTTPException(503, f"no object store is configured: {_STORE_ERROR}")
+
+    category = (category or "").strip()
+    title = (title or "").strip()
+    if not category or not title:
+        raise HTTPException(400, "category and title are both required")
+    if len(category) > 120 or len(title) > 300:
+        raise HTTPException(400, "category or title is implausibly long")
+
+    valid = None
+    if valid_until:
+        try:
+            valid = dt.date.fromisoformat(valid_until.strip())
+        except ValueError:
+            raise HTTPException(400, f"valid_until {valid_until!r} is not a "
+                                     f"date in YYYY-MM-DD form")
+
+    try:
+        ext, media = intake.validate(file.filename, None)
+    except intake.IntakeError as e:
+        raise HTTPException(400, str(e))
+
+    # Streamed to disk with a running cap rather than read into memory: the
+    # limit has to stop a 2 GB upload before it is in RAM, not after.
+    tmp = tempfile.NamedTemporaryFile(suffix=ext, delete=False)
+    size = 0
+    try:
+        try:
+            while True:
+                chunk = await file.read(1024 * 1024)
+                if not chunk:
+                    break
+                size += len(chunk)
+                if size > intake.MAX_BYTES:
+                    raise HTTPException(
+                        413, f"the upload exceeds the "
+                             f"{intake.MAX_BYTES}-byte limit")
+                tmp.write(chunk)
+        finally:
+            tmp.close()
+        if size == 0:
+            raise HTTPException(400, "the upload is empty")
+
+        try:
+            read = intake.read(tmp.name, ext)
+        except intake.IntakeError as e:
+            raise HTTPException(400, str(e))
+
+        with db() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT set_config('minewatch.actor', %s, false)",
+                            (actor,))
+                cur.execute("SELECT id, mine_code FROM mine_master.mine "
+                            "WHERE mine_code = %s", (mine_code,))
+                mine = cur.fetchone()
+                if mine is None:
+                    # Not found and not permitted are deliberately the same
+                    # answer: distinguishing them tells an officer which mine
+                    # codes exist in districts they cannot read.
+                    raise HTTPException(
+                        404, f"no mine {mine_code!r} in your districts")
+
+                cur.execute("""
+                    SELECT COALESCE(max(version), 0) + 1 AS next
+                    FROM documents.document
+                    WHERE mine_id = %s AND category = %s AND title = %s
+                """, (mine["id"], category, title))
+                version = cur.fetchone()["next"]
+
+                # The id is reserved before the key is built because the key
+                # names it, and nothing may ever rewrite object_key.
+                cur.execute("SELECT nextval('documents.document_id_seq') AS id")
+                doc_id = cur.fetchone()["id"]
+                try:
+                    key = objectstore.key_for(mine_code=mine["mine_code"],
+                                              document_id=doc_id,
+                                              version=version,
+                                              filename=file.filename)
+                except objectstore.KeyError_ as e:
+                    raise HTTPException(400, str(e))
+
+                try:
+                    cur.execute("""
+                        INSERT INTO documents.document
+                            (id, mine_id, category, title, object_key, version,
+                             status, valid_until, page_count, ocr_status,
+                             ocr_engine, uploaded_by)
+                        VALUES (%s, %s, %s, %s, %s, %s, 'pending_approval',
+                                %s, %s, %s, %s, %s)
+                        RETURNING *
+                    """, (doc_id, mine["id"], category, title, key, version,
+                          valid, read["page_count"], read["ocr_status"],
+                          read["ocr_engine"], actor))
+                except psycopg.errors.InsufficientPrivilege:
+                    # The INSERT policy, not the lookup. Reached only if the
+                    # two ever disagree, which is why it is not an assertion.
+                    raise HTTPException(
+                        403, f"mine {mine_code!r} is outside your districts")
+                row = cur.fetchone()
+
+                for pg in read["pages"]:
+                    cur.execute("""
+                        INSERT INTO documents.document_page
+                            (document_id, page_no, text, ocr_confidence)
+                        VALUES (%s, %s, %s, %s)
+                    """, (doc_id, pg["page_no"], pg["text"],
+                          pg["ocr_confidence"]))
+
+                cur.execute("""
+                    INSERT INTO governance.audit_log
+                           (actor, action, entity, entity_id, after_value)
+                    VALUES (%s, 'document.file', 'documents.document', %s,
+                            %s::jsonb)
+                """, (actor, str(doc_id), json.dumps({
+                    "document_id": doc_id, "mine_code": mine["mine_code"],
+                    "category": category, "title": title, "version": version,
+                    "object_key": key, "bytes": size,
+                    "sha256": objectstore.sha256_of(tmp.name),
+                    "ocr_status": read["ocr_status"]})))
+
+            # Last, and still inside the transaction.
+            try:
+                stored = _STORE.put(key, tmp.name)
+            except objectstore.ObjectStoreError as e:
+                conn.rollback()
+                raise HTTPException(502, f"the document was not stored: {e}")
+            conn.commit()
+    finally:
+        try:
+            os.unlink(tmp.name)
+        except OSError:
+            pass
+
+    row["bytes"] = stored["bytes"]
+    row["sha256"] = stored["sha256"]
+    row["media_type"] = media
+    row["pages_stored"] = read["page_count"]
+    # Why it is not searchable, when it is not. An officer who uploads a scan
+    # and is told nothing will assume the search covers it.
+    row["note"] = read["note"]
+    row["actor_is_unverified"] = not identity.ENABLED
+    return row
 
 
 @app.get("/api/v1/enforcement/review-queue")

@@ -43,6 +43,14 @@ COPY data/imagery/manifest.json data/imagery/
 # non-root user has to own data/.
 RUN chown -R appuser:appuser /app/data
 
+# The document store's mount point, created here and owned by appuser so the
+# named volume inherits that ownership the first time it is mounted. Docker
+# seeds an empty named volume from the image's directory, permissions
+# included; without this the directory arrives owned by root, the service
+# drops to appuser, and every upload fails with EACCES at the moment it tries
+# to write -- after validation, scoping and text extraction have all passed.
+RUN mkdir -p /app/objects && chown appuser:appuser /app/objects
+
 USER appuser
 WORKDIR /app/api
 EXPOSE 8000

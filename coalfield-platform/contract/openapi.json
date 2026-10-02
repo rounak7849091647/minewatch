@@ -1,6 +1,46 @@
 {
  "components": {
   "schemas": {
+   "Body_document_upload_api_v1_documents_post": {
+    "properties": {
+     "category": {
+      "title": "Category",
+      "type": "string"
+     },
+     "file": {
+      "format": "binary",
+      "title": "File",
+      "type": "string"
+     },
+     "mine_code": {
+      "title": "Mine Code",
+      "type": "string"
+     },
+     "title": {
+      "title": "Title",
+      "type": "string"
+     },
+     "valid_until": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Valid Until"
+     }
+    },
+    "required": [
+     "file",
+     "mine_code",
+     "category",
+     "title"
+    ],
+    "title": "Body_document_upload_api_v1_documents_post",
+    "type": "object"
+   },
    "HTTPValidationError": {
     "properties": {
      "detail": {
@@ -16,13 +56,6 @@
    },
    "ValidationError": {
     "properties": {
-     "ctx": {
-      "title": "Context",
-      "type": "object"
-     },
-     "input": {
-      "title": "Input"
-     },
      "loc": {
       "items": {
        "anyOf": [
@@ -1461,13 +1494,211 @@
      "200": {
       "content": {
        "application/json": {
-        "schema": {}
+        "schema": {
+         "properties": {
+          "at_threshold": {
+           "properties": {
+            "aois": {
+             "type": "number"
+            },
+            "median_separation": {
+             "type": "number"
+            },
+            "threshold": {
+             "type": "number"
+            },
+            "worst_off_density_pct": {
+             "type": "number"
+            },
+            "worst_separation": {
+             "type": "number"
+            }
+           },
+           "required": [
+            "aois",
+            "median_separation",
+            "threshold",
+            "worst_off_density_pct",
+            "worst_separation"
+           ],
+           "type": "object"
+          },
+          "best_by_worst_case": {
+           "properties": {
+            "aois": {
+             "type": "number"
+            },
+            "median_separation": {
+             "type": "number"
+            },
+            "threshold": {
+             "type": "number"
+            },
+            "worst_off_density_pct": {
+             "type": "number"
+            },
+            "worst_separation": {
+             "type": "number"
+            }
+           },
+           "required": [
+            "aois",
+            "median_separation",
+            "threshold",
+            "worst_off_density_pct",
+            "worst_separation"
+           ],
+           "type": "object"
+          },
+          "by_threshold": {
+           "items": {
+            "properties": {
+             "aois": {
+              "type": "number"
+             },
+             "median_separation": {
+              "type": "number"
+             },
+             "threshold": {
+              "type": "number"
+             },
+             "worst_off_density_pct": {
+              "type": "number"
+             },
+             "worst_separation": {
+              "type": "number"
+             }
+            },
+            "required": [
+             "aois",
+             "median_separation",
+             "threshold",
+             "worst_off_density_pct",
+             "worst_separation"
+            ],
+            "type": "object"
+           },
+           "type": "array"
+          },
+          "control": {
+           "type": "string"
+          },
+          "control_bias": {
+           "type": "string"
+          },
+          "generated": {
+           "type": "string"
+          },
+          "interpretable_aois": {
+           "type": "number"
+          },
+          "measured": {
+           "type": "boolean"
+          },
+          "set_aside": {
+           "items": {
+            "properties": {
+             "key": {
+              "type": "string"
+             },
+             "name": {
+              "type": "string"
+             },
+             "why_set_aside": {
+              "type": "string"
+             }
+            },
+            "required": [
+             "key",
+             "name",
+             "why_set_aside"
+            ],
+            "type": "object"
+           },
+           "type": "array"
+          },
+          "threshold_in_use": {
+           "type": "number"
+          },
+          "usable_aois": {
+           "type": "number"
+          },
+          "window": {
+           "properties": {
+            "early": {
+             "type": "string"
+            },
+            "late": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "early",
+            "late"
+           ],
+           "type": "object"
+          }
+         },
+         "required": [
+          "at_threshold",
+          "best_by_worst_case",
+          "by_threshold",
+          "control",
+          "control_bias",
+          "generated",
+          "interpretable_aois",
+          "measured",
+          "set_aside",
+          "threshold_in_use",
+          "usable_aois",
+          "window"
+         ],
+         "type": "object"
+        },
+        "x-shape-source": "observed"
        }
       },
       "description": "Successful Response"
      }
     },
     "summary": "Detector Calibration"
+   }
+  },
+  "/api/v1/documents": {
+   "post": {
+    "description": "File a document against a mine.\n\nTHE ORDER OF OPERATIONS IS THE DESIGN. The rows go in first, inside a\ntransaction, and the bytes are written last, before the commit. Put the\nbytes first and a failed INSERT -- an officer uploading into a district\nthey cannot read, say -- leaves an object nobody can reach and nothing\nrefers to, and api/objectstore.py has no delete to tidy it with, on\npurpose: an evidence store that can remove objects is an evidence store\nthat can be made to. This way the only lost race is a store write that\nsucceeds and a commit that then fails, which leaves an orphan object and\nno false record, rather than a record pointing at nothing.\n\nWHAT THE DATABASE DECIDES, NOT THIS HANDLER. The mine lookup goes through\nthe same policies as every other read, so a mine outside the caller's\ndistricts is simply not found -- and db/06_document_intake.sql's INSERT\npolicy refuses the write as well, so the handler could be wrong about the\nlookup and the row still would not land.",
+    "operationId": "document_upload_api_v1_documents_post",
+    "requestBody": {
+     "content": {
+      "multipart/form-data": {
+       "schema": {
+        "$ref": "#/components/schemas/Body_document_upload_api_v1_documents_post"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "201": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Document Upload"
    }
   },
   "/api/v1/documents/coverage": {
@@ -1499,6 +1730,15 @@
            ],
            "type": "object"
           },
+          "docs_awaiting_ocr": {
+           "type": "number"
+          },
+          "docs_ocr_complete": {
+           "type": "number"
+          },
+          "docs_text_layer": {
+           "type": "number"
+          },
           "documents": {
            "type": "number"
           },
@@ -1523,6 +1763,9 @@
          },
          "required": [
           "by_ocr_status",
+          "docs_awaiting_ocr",
+          "docs_ocr_complete",
+          "docs_text_layer",
           "documents",
           "documents_with_fields",
           "fields_extracted",
@@ -1789,6 +2032,9 @@
             "id": {
              "type": "number"
             },
+            "lease_area_ha": {
+             "type": "number"
+            },
             "mine_code": {
              "type": "string"
             },
@@ -1805,6 +2051,9 @@
             "page_count": {
              "type": "number"
             },
+            "rated_capacity_mtpa": {
+             "type": "number"
+            },
             "status": {
              "type": "string"
             },
@@ -1818,12 +2067,14 @@
            "required": [
             "category",
             "id",
+            "lease_area_ha",
             "mine_code",
             "mine_id",
             "mine_name",
             "ocr_engine",
             "ocr_status",
             "page_count",
+            "rated_capacity_mtpa",
             "status",
             "title",
             "valid_until"
@@ -1954,7 +2205,19 @@
      "200": {
       "content": {
        "application/json": {
-        "schema": {}
+        "schema": {
+         "properties": {
+          "entries": {
+           "items": {},
+           "type": "array"
+          }
+         },
+         "required": [
+          "entries"
+         ],
+         "type": "object"
+        },
+        "x-shape-source": "observed"
        }
       },
       "description": "Successful Response"
@@ -1980,7 +2243,31 @@
      "200": {
       "content": {
        "application/json": {
-        "schema": {}
+        "schema": {
+         "properties": {
+          "entries": {
+           "type": "number"
+          },
+          "head": {
+           "type": "string"
+          },
+          "intact": {
+           "type": "boolean"
+          },
+          "problems": {
+           "items": {},
+           "type": "array"
+          }
+         },
+         "required": [
+          "entries",
+          "head",
+          "intact",
+          "problems"
+         ],
+         "type": "object"
+        },
+        "x-shape-source": "observed"
        }
       },
       "description": "Successful Response"
@@ -2058,7 +2345,44 @@
      "200": {
       "content": {
        "application/json": {
-        "schema": {}
+        "schema": {
+         "properties": {
+          "actor_is_unverified": {
+           "type": "boolean"
+          },
+          "cases": {
+           "items": {},
+           "type": "array"
+          },
+          "summary": {
+           "properties": {
+            "by_state": {
+             "properties": {},
+             "type": "object"
+            },
+            "open_total": {
+             "type": "number"
+            },
+            "total": {
+             "type": "number"
+            }
+           },
+           "required": [
+            "by_state",
+            "open_total",
+            "total"
+           ],
+           "type": "object"
+          }
+         },
+         "required": [
+          "actor_is_unverified",
+          "cases",
+          "summary"
+         ],
+         "type": "object"
+        },
+        "x-shape-source": "observed"
        }
       },
       "description": "Successful Response"
@@ -2203,7 +2527,32 @@
      "200": {
       "content": {
        "application/json": {
-        "schema": {}
+        "schema": {
+         "properties": {
+          "entries": {
+           "items": {},
+           "type": "array"
+          },
+          "note": {
+           "type": "string"
+          },
+          "ran": {
+           "type": "boolean"
+          },
+          "runs": {
+           "items": {},
+           "type": "array"
+          }
+         },
+         "required": [
+          "entries",
+          "note",
+          "ran",
+          "runs"
+         ],
+         "type": "object"
+        },
+        "x-shape-source": "observed"
        }
       },
       "description": "Successful Response"
@@ -2229,7 +2578,74 @@
      "200": {
       "content": {
        "application/json": {
-        "schema": {}
+        "schema": {
+         "properties": {
+          "reason_required": {
+           "items": {
+            "type": "string"
+           },
+           "type": "array"
+          },
+          "transitions": {
+           "properties": {
+            "assigned": {
+             "items": {
+              "type": "string"
+             },
+             "type": "array"
+            },
+            "closed": {
+             "items": {},
+             "type": "array"
+            },
+            "dismissed": {
+             "items": {},
+             "type": "array"
+            },
+            "field_verification": {
+             "items": {
+              "type": "string"
+             },
+             "type": "array"
+            },
+            "notice_served": {
+             "items": {
+              "type": "string"
+             },
+             "type": "array"
+            },
+            "open": {
+             "items": {
+              "type": "string"
+             },
+             "type": "array"
+            },
+            "response_received": {
+             "items": {
+              "type": "string"
+             },
+             "type": "array"
+            }
+           },
+           "required": [
+            "assigned",
+            "closed",
+            "dismissed",
+            "field_verification",
+            "notice_served",
+            "open",
+            "response_received"
+           ],
+           "type": "object"
+          }
+         },
+         "required": [
+          "reason_required",
+          "transitions"
+         ],
+         "type": "object"
+        },
+        "x-shape-source": "observed"
        }
       },
       "description": "Successful Response"
@@ -4512,7 +4928,9 @@
              "survey_date": {
               "type": "string"
              },
-             "valid_from": {},
+             "valid_from": {
+              "type": "string"
+             },
              "valid_to": {},
              "version": {
               "type": "number"
@@ -4574,7 +4992,9 @@
              "title": {
               "type": "string"
              },
-             "uploaded_at": {},
+             "uploaded_at": {
+              "type": "string"
+             },
              "valid_until": {
               "type": "string"
              },
@@ -4672,6 +5092,9 @@
             "block_name": {
              "type": "string"
             },
+            "coalfield": {
+             "type": "string"
+            },
             "company": {
              "type": "string"
             },
@@ -4679,6 +5102,12 @@
              "type": "number"
             },
             "company_type": {
+             "type": "string"
+            },
+            "created_at": {
+             "type": "string"
+            },
+            "created_by": {
              "type": "string"
             },
             "days_to_expiry": {
@@ -4726,7 +5155,9 @@
             "mine_type": {
              "type": "string"
             },
-            "mineral": {},
+            "mineral": {
+             "type": "string"
+            },
             "mineral_id": {
              "type": "number"
             },
@@ -4746,6 +5177,8 @@
             "system_id": {
              "type": "string"
             },
+            "updated_at": {},
+            "updated_by": {},
             "village": {
              "type": "string"
             },
@@ -4761,9 +5194,12 @@
             "area_code",
             "area_id",
             "block_name",
+            "coalfield",
             "company",
             "company_id",
             "company_type",
+            "created_at",
+            "created_by",
             "days_to_expiry",
             "district",
             "district_id",
@@ -4787,6 +5223,8 @@
             "rated_capacity_mtpa",
             "status",
             "system_id",
+            "updated_at",
+            "updated_by",
             "village",
             "village_id",
             "village_population"
@@ -4876,7 +5314,9 @@
           },
           "revenue": {
            "properties": {
-            "oldest_unpaid_due": {},
+            "oldest_unpaid_due": {
+             "type": "string"
+            },
             "outstanding": {
              "type": "number"
             },
@@ -5031,8 +5471,14 @@
           "detail": {
            "type": "string"
           },
+          "mine_code": {
+           "type": "string"
+          },
           "mine_id": {
            "type": "number"
+          },
+          "mine_name": {
+           "type": "string"
           },
           "surveys": {
            "items": {},
@@ -5041,7 +5487,9 @@
          },
          "required": [
           "detail",
+          "mine_code",
           "mine_id",
+          "mine_name",
           "surveys"
          ],
          "type": "object"
@@ -5147,22 +5595,34 @@
              "grade": {
               "type": "string"
              },
+             "mineral": {
+              "type": "string"
+             },
              "mines": {
               "type": "number"
+             },
+             "quality_label": {
+              "type": "string"
              },
              "quality_max": {
               "type": "number"
              },
              "quality_min": {
               "type": "number"
+             },
+             "quality_unit": {
+              "type": "string"
              }
             },
             "required": [
              "basic_price",
              "grade",
+             "mineral",
              "mines",
+             "quality_label",
              "quality_max",
-             "quality_min"
+             "quality_min",
+             "quality_unit"
             ],
             "type": "object"
            },
@@ -5523,6 +5983,9 @@
           },
           "finding": {
            "properties": {
+            "beyond_geom": {
+             "type": "string"
+            },
             "beyond_ha": {
              "type": "number"
             },
@@ -5549,6 +6012,7 @@
             }
            },
            "required": [
+            "beyond_geom",
             "beyond_ha",
             "mine_code",
             "mine_id",
@@ -9081,6 +9545,9 @@
         "schema": {
          "items": {
           "properties": {
+           "coalfield": {
+            "type": "string"
+           },
            "code": {
             "type": "string"
            },
@@ -9104,6 +9571,7 @@
            }
           },
           "required": [
+           "coalfield",
            "code",
            "field",
            "field_type",
@@ -10410,7 +10878,9 @@
                "survey_date": {
                 "type": "string"
                },
-               "valid_from": {},
+               "valid_from": {
+                "type": "string"
+               },
                "valid_to": {},
                "version": {
                 "type": "number"
@@ -11753,7 +12223,68 @@
      "200": {
       "content": {
        "application/json": {
-        "schema": {}
+        "schema": {
+         "properties": {
+          "object_store": {
+           "properties": {
+            "backend": {
+             "type": "string"
+            },
+            "configured": {
+             "type": "boolean"
+            },
+            "why_not": {}
+           },
+           "required": [
+            "backend",
+            "configured",
+            "why_not"
+           ],
+           "type": "object"
+          },
+          "ocr": {
+           "properties": {
+            "engine_registry": {
+             "items": {
+              "type": "string"
+             },
+             "type": "array"
+            },
+            "engines_available": {
+             "items": {},
+             "type": "array"
+            },
+            "language": {
+             "type": "string"
+            },
+            "min_confidence": {
+             "type": "number"
+            },
+            "usable": {
+             "type": "boolean"
+            },
+            "why_not": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "engine_registry",
+            "engines_available",
+            "language",
+            "min_confidence",
+            "usable",
+            "why_not"
+           ],
+           "type": "object"
+          }
+         },
+         "required": [
+          "object_store",
+          "ocr"
+         ],
+         "type": "object"
+        },
+        "x-shape-source": "observed"
        }
       },
       "description": "Successful Response"
@@ -11971,7 +12502,9 @@
                   "collection": {
                    "type": "string"
                   },
-                  "error": {},
+                  "error": {
+                   "type": "string"
+                  },
                   "latest_datetime": {
                    "type": "string"
                   },
@@ -12170,7 +12703,9 @@
                 "collection": {
                  "type": "string"
                 },
-                "error": {},
+                "error": {
+                 "type": "string"
+                },
                 "latest_datetime": {
                  "type": "string"
                 },

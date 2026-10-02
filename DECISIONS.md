@@ -6,6 +6,32 @@ joining would otherwise re-litigate it.
 
 ---
 
+## D11 · No OCR engine is bundled; an unread page says so
+**2 Oct 2026 · scope · implements the write side of the repository**
+
+`POST /api/v1/documents` exists on both backends. A born-digital PDF is read
+with pypdf and its text is searchable immediately. A **scan** is a different
+matter: reading it needs a rasteriser (poppler) plus an OCR engine, roughly
+400 MB of system packages in an image that is otherwise 200 MB, for a
+capability the department may not want on this node at all.
+
+**Decided: store the bytes, record the document, mark it `ocr_required`, and
+say why.** `api/ocr.py` already works with whatever engine is installed, so an
+image built with tesseract gets `ocr_complete` from the same code path and no
+code changes. The default build does not pretend.
+
+**The page's text is NULL, never the empty string.** This is the decision that
+matters and it is invisible in a response body. An empty string is indexed,
+matches nothing, and returns no hits with no reason — so an officer searching
+for a condition that is on page 4 of a scanned clearance concludes the
+condition is not there. NULL plus `ocr_required` says "this platform has not
+read that page", which is true, visible in `/documents/coverage`, and
+actionable. `data/check_intake.py` asserts it on every path.
+
+**Uploads land as `pending_approval` and nothing approves them yet.** The
+status column has four values and this adds one transition into the first two.
+An approval route is not built; see Still Open.
+
 ## D10 · A case's jurisdiction is its subject's; an unresolvable subject is state-wide
 **2 Oct 2026 · security · found by running the stack**
 
@@ -226,7 +252,7 @@ one place and nothing has to be migrated.
 
 ## Still open
 
-All seven remain open. Four have moved since they were written, and the
+All seven remain open, and one has been added. Four have moved since they were written, and the
 "where it stands" column exists so none of them is decided on stale
 information — the commonest way a decision gets re-litigated here.
 
@@ -238,4 +264,5 @@ information — the commonest way a decision gets re-litigated here.
 | Automated change detection: a UAT commitment or an enhancement | SRS | PM | **Now answerable with a number.** D7: separation on real ground is 1.7×–2.4×, measured. Committing it as a UAT criterion means committing to that, and `data/calibrate.py` re-measures it on demand. |
 | Band-edge convention for non-coal minerals (see D5) | before real royalty data | domain + Department | Unchanged, and still ahead of any real royalty figure. |
 | §16.4 evidence position on turnover and prior experience | **pre-award, blocking** | finance / BD | Unchanged. The only item here that blocks the bid rather than the build. |
+| Who approves a filed document, and on what evidence | SRS | Department | **New (D11).** Upload writes `status = 'pending_approval'` and there is no route that moves it. The states exist in `db/01_schema.sql`; the workflow and the authority to run it do not. |
 | Named owner of the model licence register | SRS | AI/ML + compliance | **May be moot.** D8 decided against an AI/ML service, so there is no model to license. Revisit only if that decision is reversed. |
