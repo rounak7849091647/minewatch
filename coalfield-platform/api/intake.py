@@ -80,27 +80,45 @@ def validate(filename, size):
 
 def _pdf_pages(path):
     """
-    Page text from a born-digital PDF, or None if pypdf is not installed.
+    Page text from a born-digital PDF.
 
-    Returns a list with one entry per page, each either a string or None. None
-    means the page carries no text layer -- a scan -- and is not the same as
-    the empty string, which would mean a page that really is blank.
+    Returns (pages, why_not). `pages` is a list with one entry per page, each
+    either a string or None -- None meaning the page carries no text layer, a
+    scan, which is not the same as the empty string meaning a page that really
+    is blank. When `pages` is None the document could not be read at all and
+    `why_not` says why.
+
+    OPENING THE FILE IS WHERE IT FAILS, not reading a page. A PDF with a
+    damaged or absent cross-reference table raises before the first page is
+    touched -- "startxref not found" -- and that is a normal thing to receive:
+    scanners truncate, mail gateways re-encode, and the officer still has to
+    be able to file it. The bytes are evidence whether or not this platform
+    can parse them, so an unreadable PDF is STORED and marked ocr_required,
+    exactly like a scan. Refusing it, or 500ing on it, would mean the one copy
+    the department has cannot be put on the record.
     """
     try:
         from pypdf import PdfReader
     except ImportError:
-        return None
-    reader = PdfReader(str(path))
+        return None, ("no PDF reader is installed, so this document was "
+                      "stored without being read. Install pypdf to extract "
+                      "born-digital text.")
+    try:
+        reader = PdfReader(str(path))
+        pages = list(reader.pages)
+    except Exception as e:                                  # noqa: BLE001
+        return None, (f"this PDF could not be read "
+                      f"({type(e).__name__}: {e}); the file is stored and on "
+                      f"record, but its text has not been extracted")
     out = []
-    for page in reader.pages:
+    for page in pages:
         try:
             text = (page.extract_text() or "").strip()
         except Exception:                                   # noqa: BLE001
-            # A damaged page is a page with no text, not a failed upload. The
-            # bytes are already worth keeping.
+            # A damaged page is a page with no text, not a failed upload.
             text = ""
         out.append(text or None)
-    return out
+    return out, None
 
 
 def _ocr_page(path):
@@ -127,17 +145,15 @@ def read(path, ext):
     path = pathlib.Path(path)
 
     if ext == ".pdf":
-        texts = _pdf_pages(path)
+        texts, why_not = _pdf_pages(path)
         if texts is None:
-            # No PDF reader in this image. One page, recorded as unread; the
-            # alternative is claiming a page count we did not obtain.
+            # Unreadable, or no reader at all. One page, recorded as unread:
+            # the alternative is claiming a page count we did not obtain.
             return {"page_count": 1, "ocr_status": "ocr_required",
                     "ocr_engine": None,
                     "pages": [{"page_no": 1, "text": None,
                                "ocr_confidence": None}],
-                    "note": "no PDF reader is installed, so this document was "
-                            "stored without being read. Install pypdf to "
-                            "extract born-digital text."}
+                    "note": why_not}
         if not texts:
             raise IntakeError("that PDF has no pages")
         pages = [{"page_no": i, "text": t, "ocr_confidence": None}

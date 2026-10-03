@@ -3478,6 +3478,38 @@ class FilingApi:
                 "already_raised": sorted(str(p) for p in already),
                 "understated": understated}, 201
 
+    def list_demands(self, q):
+        """The counterpart of GET /revenue/demands; see the note on the route."""
+        M = self.M
+        code = (q.get("mine_code") or "").strip()
+        unpaid = str(q.get("unpaid_only") or "").lower() in ("1", "true", "yes")
+        try:
+            limit = max(1, min(2000, int(q.get("limit") or 200)))
+        except ValueError:
+            limit = 200
+        paid_by = {}
+        for p in M.payments:
+            paid_by[p["demand_id"]] = paid_by.get(p["demand_id"], 0.0) \
+                + float(p["paid_amount"])
+        today = date.today()
+        out = []
+        for d in M.demands:
+            mine = M.mines.get(d["mine_id"])
+            if mine is None or (code and mine["mine_code"] != code):
+                continue
+            paid = round(paid_by.get(d["id"], 0.0), 2)
+            outstanding = round(float(d["total_due"]) - paid, 2)
+            if unpaid and outstanding <= 0:
+                continue
+            mn = M.minerals[mine["mineral_id"]]
+            out.append({**d, "mine_code": mine["mine_code"],
+                        "mine_name": mine["mine_name"], "mineral": mn["name"],
+                        "royalty_basis": mn["royalty_basis"],
+                        "paid": paid, "outstanding": outstanding,
+                        "overdue": bool(d["due_date"] < today and outstanding > 0)})
+        out.sort(key=lambda r: (r["due_date"], r["id"]), reverse=True)
+        return {"demands": out[:limit]}
+
     def record_payment(self, body):
         try:
             pay = rtn.validate_payment(body)
@@ -3974,6 +4006,7 @@ class Handler(BaseHTTPRequestHandler):
         simple = {
             f"{B}/health": A.health,
             f"{B}/storage/status": Handler.storage.status,
+            f"{B}/revenue/demands": Handler.filing.list_demands,
             f"{B}/enforcement/review-queue": Handler.queue.queue,
             f"{B}/detector/calibration": Handler.calibration.calibration,
             f"{B}/enforcement/cases": Handler.cases.list_cases,

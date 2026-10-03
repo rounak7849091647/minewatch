@@ -3431,6 +3431,44 @@ async def production_bulk(file: UploadFile = File(...)):
     return _file_returns(rows, "bulk_upload", actor)
 
 
+@app.get("/api/v1/revenue/demands")
+def revenue_demands(mine_code: Optional[str] = None,
+                    unpaid_only: bool = False,
+                    limit: int = Query(200, ge=1, le=2000)):
+    """
+    Raised demands, with what has been paid against each.
+
+    THE PAYMENT ROUTE NEEDS AN ID AND NOTHING ELSE RETURNED ONE. A demand is
+    identified by its id, the portal has to let an officer pick one, and
+    /mines/{id} carries only the per-mine totals from revenue.v_outstanding.
+    Without this, recording a payment meant knowing a number that was not on
+    any screen.
+
+    Outstanding is computed here rather than stored, because a stored balance
+    is a second copy of the payment rows that can disagree with them.
+    """
+    return {"demands": fetch("""
+        SELECT d.id, d.mine_id, m.mine_code, m.mine_name, mn.name AS mineral,
+               mn.royalty_basis, d.period_start, d.period_end, d.quantity_t,
+               d.basic_price, d.royalty_pct, d.royalty_amount, d.dmf_amount,
+               d.nmet_amount, d.cess_amount, d.total_due, d.due_date,
+               COALESCE(p.paid, 0) AS paid,
+               ROUND(d.total_due - COALESCE(p.paid, 0), 2) AS outstanding,
+               (d.due_date < CURRENT_DATE
+                AND COALESCE(p.paid, 0) < d.total_due) AS overdue
+        FROM revenue.royalty_demand d
+        JOIN mine_master.mine m     ON m.id = d.mine_id
+        JOIN mine_master.mineral mn ON mn.id = m.mineral_id
+        LEFT JOIN (SELECT demand_id, SUM(paid_amount) AS paid
+                     FROM revenue.payment GROUP BY demand_id) p
+               ON p.demand_id = d.id
+        WHERE (%s::text IS NULL OR m.mine_code = %s::text)
+          AND (NOT %s OR COALESCE(p.paid, 0) < d.total_due)
+        ORDER BY d.due_date DESC, d.id DESC
+        LIMIT %s
+    """, (mine_code, mine_code, unpaid_only, limit))}
+
+
 @app.post("/api/v1/revenue/demands/generate", status_code=201)
 async def revenue_generate_demands(request: Request):
     """

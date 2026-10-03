@@ -85,7 +85,17 @@ services:
     image: kong:3.8
     container_name: coalwatch-kong
     depends_on:
+      # BOTH upstreams, and java-api is not optional here. Kong resolves an
+      # upstream's hostname on first use and CACHES THE FAILURE: started
+      # before java-api exists, it answers 503 for every /api/v1/ref/* request
+      # with "dns server error: 3 name error ... cache-hit/stale" and keeps
+      # doing so after the service is healthy, because nothing re-resolves.
+      # The portal then shows a district filter that never loads while
+      # `docker ps` reports every container healthy. Starting Kong last is
+      # what makes the gateway's view of the stack true.
       api:
+        condition: service_healthy
+      java-api:
         condition: service_healthy
     environment:
       KONG_DATABASE: "off"

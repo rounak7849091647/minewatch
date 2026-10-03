@@ -93,12 +93,31 @@ def main():
         with urllib.request.urlopen(req, timeout=args.timeout, context=SSL_CONTEXT) as r:
             loaded = json.loads(r.read())
     except urllib.error.HTTPError as e:
-        print(f"FAILED - Kong refused the configuration: HTTP {e.code}")
-        print(e.read().decode(errors="replace")[:800])
-        return 1
+        if e.code == 304:
+            # Kong answers 304 when the configuration it already holds hashes
+            # to the same thing. That is success -- the gateway is in the
+            # state this script exists to put it in -- and reporting FAILED
+            # for it told an operator who re-ran the script after a restart
+            # that their gateway was broken when it was correct. The
+            # assertions below still run, against /routes, so a 304 is
+            # verified rather than assumed.
+            print("unchanged  Kong already holds this configuration (HTTP 304)")
+            loaded = {}
+        else:
+            print(f"FAILED - Kong refused the configuration: HTTP {e.code}")
+            print(e.read().decode(errors="replace")[:800])
+            return 1
 
-    services = len(loaded.get("services", []) or [])
-    consumers = len(loaded.get("consumers", []) or [])
+    # Counted from the gateway's own /services and /consumers, not from the
+    # echo /config returns. The echo is what Kong was SENT; these are what it
+    # now holds, which is the question -- and on a 304 there is no echo at
+    # all, because the configuration was already in place.
+    try:
+        services = len(admin_get(args, "/services"))
+        consumers = len(admin_get(args, "/consumers"))
+    except Exception as e:                                  # noqa: BLE001
+        print(f"FAILED - could not read the gateway's own state: {e}")
+        return 1
 
     # WHICH ROUTE IS GUARDED, asked of the gateway rather than read out of the
     # echo it returns from /config. That echo does not nest routes inside

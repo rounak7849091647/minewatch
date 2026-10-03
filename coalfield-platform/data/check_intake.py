@@ -142,6 +142,19 @@ def main():
         check("and it says why it could not be read",
               bool(got["note"]), got["note"])
 
+        # A PDF whose cross-reference table is damaged or missing. Scanners
+        # truncate and mail gateways re-encode; the officer still has to be
+        # able to file the one copy the department has. It is stored and
+        # marked unread, not refused and not a 500.
+        broken = tmp / "broken.pdf"
+        broken.write_bytes(b"%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\n%%EOF")
+        got = intake.read(broken, ".pdf")
+        check("an unreadable PDF is still filed, as ocr_required",
+              got["ocr_status"] == "ocr_required", got["ocr_status"])
+        check("and says it could not be read, rather than failing",
+              bool(got["note"]) and got["pages"][0]["text"] is None,
+              f"note={got['note']!r} text={got['pages'][0]['text']!r}")
+
     # ---- 4. an image, with or without an engine ----------------------
     plate = tmp / "plate.png"
     plate.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 64)   # not a real PNG
@@ -165,7 +178,7 @@ def main():
           got["ocr_status"])
 
     print()
-    if checks < 20:
+    if checks < 22:
         print(f"FAILED - only {checks} checks ran; this file should assert more")
         return 1
     if failures:

@@ -10,6 +10,7 @@ import Dashboard from './Dashboard'
 import Worklist from './Worklist'
 import RealData from './RealData'
 import Cases from './Cases'
+import Filing from './Filing'
 import ReviewQueue from './ReviewQueue'
 import { api, fmtNum } from './api'
 import { showCauseNotice } from './reports'
@@ -626,6 +627,13 @@ export default function App() {
                     onClick={() => setView('cases')}>
               Cases
             </button>
+            {/* The write side. Last of the working tabs rather than first:
+                an officer reaches it after seeing what needs attention, not
+                before. */}
+            <button className={view === 'filing' ? 'on' : ''}
+                    onClick={() => setView('filing')}>
+              File
+            </button>
             <button className={view === 'real' ? 'on' : ''}
                     onClick={() => setView('real')}>
               Real data
@@ -1145,6 +1153,8 @@ export default function App() {
             <ReviewQueue onOpenedCase={() => setView('cases')} />
           ) : view === 'cases' ? (
             <Cases />
+          ) : view === 'filing' ? (
+            <Filing />
           ) : view === 'real' ? (
             <RealData onFly={(c) => { setFlyZoom(14); setFlyTo(c); setView('map') }} />
           ) : view === 'map' ? (
