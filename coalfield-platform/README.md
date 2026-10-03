@@ -1560,6 +1560,46 @@ is blocked on code.
 
 ---
 
+## TLS, and what is still plaintext
+
+Nothing in this stack terminated TLS to begin with: the portal, the gateway,
+GeoServer and Keycloak all spoke plain HTTP, and the OIDC flow carried an
+access token over it. TLS is an **overlay**, not the default, because
+START-HERE.md promises that `docker compose up -d --build` works on a laptop
+with nothing else installed, and a stack that refuses to start until somebody
+generates a certificate breaks that promise.
+
+```bash
+./deploy/make-dev-cert.sh
+docker compose -f docker-compose.yml -f docker-compose.tls.yml up -d --build
+python data/check_tls.py --base https://localhost:8443 \
+                         --dsn "postgresql://minewatch_app:app@localhost:5432/coalwatch?sslmode=require"
+```
+
+**Covered.** The portal, the API through the gateway and GeoServer behind
+nginx on 443; Keycloak terminating its own TLS on 8543; and **Postgres**,
+where the part that matters is not the certificate but `deploy/pg_hba_tls.conf`.
+`ssl=on` by itself means the server *supports* TLS and still answers anything
+that declines it — so a deployment can believe it is encrypted while a
+misconfigured client reads every lease boundary in clear text. That file has
+`hostssl` lines and no `host` lines, so a plaintext connection is refused at
+the handshake. `data/check_tls.py --dsn` asserts both halves: that the
+connection negotiates TLS 1.3, and that one with `sslmode=disable` is refused
+**by pg_hba** rather than by something else.
+
+**Still plaintext, stated rather than implied.** HTTP *between* containers:
+the portal to Kong, Kong to the two APIs, and both APIs to Keycloak's JWKS
+endpoint. On a single host that network is a loopback bridge and the exposure
+is small; across hosts it is not, and that is the next piece of work. The
+development certificate already carries `api`, `java-api` and `postgis` as
+subject alternative names, so the certificate half of it is done.
+
+**`sslmode=require`, not `verify-full`.** The development certificate is
+self-signed, so verification would fail against it, and shipping a root CA
+that nobody checks would be worse than saying which level is in use. A
+deployment with a real certificate raises `PGSSLMODE` to `verify-full` and
+changes nothing else.
+
 ## Known deviations from a production build
 
 Both are conscious. Neither should drift into a delivery baseline by accident.

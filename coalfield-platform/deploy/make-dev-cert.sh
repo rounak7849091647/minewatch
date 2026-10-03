@@ -68,6 +68,13 @@ DNS.1 = ${HOSTNAME_}
 DNS.2 = web
 DNS.3 = keycloak
 DNS.4 = kong
+# Postgres too. A client using sslmode=verify-full checks the hostname against
+# the SAN exactly as a browser does, so a certificate without `postgis` on it
+# means the database can only ever be reached with verification turned down --
+# which is TLS that encrypts and proves nothing about who answered.
+DNS.5 = postgis
+DNS.6 = api
+DNS.7 = java-api
 IP.1  = 127.0.0.1
 IP.2  = ::1
 CONF

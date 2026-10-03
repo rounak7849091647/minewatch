@@ -61,8 +61,13 @@ services:
 
   # Identity. Imports keycloak/realm-minewatch.json at start: the three
   # officer roles, and the jurisdiction claims db/04_security.sql reads.
-  # start-dev is a development mode with no persistence; a production realm is
-  # provisioned separately, with no static passwords and MFA required.
+  # start-dev keeps its realm in an embedded H2 database INSIDE the container,
+  # which is not the same as having no persistence: a password changed through
+  # the admin API survives `docker compose restart keycloak` and is lost only
+  # on a recreate. That matters when testing -- a realm you think you reset by
+  # restarting is a realm still holding whatever you last set. A production
+  # realm is provisioned separately, against a real database, with no static
+  # passwords and MFA required.
   keycloak:
     image: quay.io/keycloak/keycloak:26.0
     container_name: coalwatch-keycloak

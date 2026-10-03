@@ -6,6 +6,51 @@ joining would otherwise re-litigate it.
 
 ---
 
+## D14 · Postgres refuses plaintext, and a declared secret must be read by something
+**3 Oct 2026 · security · found by auditing the checks themselves**
+
+Two posture items, and the second one is the uncomfortable one.
+
+**Postgres is TLS-only under the overlay**, and the part that makes it true is
+`deploy/pg_hba_tls.conf`, not the certificate. `ssl=on` by itself means the
+server *supports* TLS and still answers anything that declines it — so a
+deployment can believe it is encrypted while a misconfigured client reads
+every lease boundary in clear text. `hostssl` lines and no `host` lines means
+a plaintext connection is refused at the handshake, and `check_tls.py --dsn`
+asserts both halves: TLS 1.3 negotiated, and `sslmode=disable` refused **by
+pg_hba** rather than by something else. Verified: both the Python and Java
+services connect over TLSv1.3 with AES-256-GCM.
+
+`sslmode=require`, not `verify-full`, because the development certificate is
+self-signed and shipping a root CA nobody checks would be worse than naming
+the level in use. `PGSSLMODE` raises it and nothing else changes.
+
+**The three demo passwords were worse than they looked.** `check_secrets.py`
+has listed `DEMO_FIELD_OFFICER_PASSWORD` and its two siblings as secrets since
+it was written, and **nothing read them**. A deployment could set all three,
+watch `--production` pass, and still have a realm where `exec` signs in as an
+Executive. A secret the gate demands and the stack ignores is worse than one
+nobody declared, because it buys a false answer.
+
+`data/configure_realm.py` now sets them on a running realm, or switches the
+accounts off entirely with `--disable-demo` — which is the right call for a
+real deployment, since the three accounts exist to demonstrate jurisdiction
+scoping and a department's officers come from their own directory.
+`--verify-changed` then asserts the prototype passwords are refused, which is
+a stronger statement than any search of the file's contents because it is made
+against the running realm.
+
+**The literals stay in the realm file**, because `docker compose up` with no
+`.env` is the path START-HERE.md promises and a realm whose accounts cannot log
+in until somebody runs a second script is not that path.
+
+**The general check is the real outcome:** every secret in `SECRETS` must now
+appear somewhere that can act on it — compose, a `db/*.sh`, or a
+`data/configure_*.py` — not only in `.env.example`, which is documentation
+rather than wiring. That check was watched failing on the three variables
+before it was wired, and it is the one that would have caught this on the day
+it was introduced.
+
 ## D13 · Exports and notifications carry no vendor, and say what they cannot do
 **3 Oct 2026 · architecture**
 
