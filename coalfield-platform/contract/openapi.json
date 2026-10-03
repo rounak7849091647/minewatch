@@ -6184,6 +6184,136 @@
     "summary": "Notice"
    }
   },
+  "/api/v1/notifications": {
+   "get": {
+    "description": "What this platform has told whom. Scoped like everything else: a message\nabout another district's mine is not readable here, because its body\nquotes the finding.",
+    "operationId": "notifications_list_api_v1_notifications_get",
+    "parameters": [
+     {
+      "in": "query",
+      "name": "state",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "State"
+      }
+     },
+     {
+      "in": "query",
+      "name": "entity",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Entity"
+      }
+     },
+     {
+      "in": "query",
+      "name": "limit",
+      "required": false,
+      "schema": {
+       "default": 200,
+       "maximum": 2000,
+       "minimum": 1,
+       "title": "Limit",
+       "type": "integer"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Notifications List"
+   }
+  },
+  "/api/v1/notifications/dispatch": {
+   "post": {
+    "description": "Attempt every queued message, and record what happened to each.\n\nTHIS IS NOT A RETRY LOOP. One attempt per call; a message that failed\nstays failed with the reason on the row, and re-queuing is a decision\nsomebody makes after reading why. A platform that retried silently would\nturn a wrong address into a thousand log lines and no information.",
+    "operationId": "notifications_dispatch_api_v1_notifications_dispatch_post",
+    "parameters": [
+     {
+      "in": "query",
+      "name": "limit",
+      "required": false,
+      "schema": {
+       "default": 50,
+       "maximum": 500,
+       "minimum": 1,
+       "title": "Limit",
+       "type": "integer"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Notifications Dispatch"
+   }
+  },
+  "/api/v1/notifications/status": {
+   "get": {
+    "operationId": "notifications_status_api_v1_notifications_status_get",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     }
+    },
+    "summary": "Notifications Status"
+   }
+  },
   "/api/v1/ogc": {
    "get": {
     "operationId": "ogc_landing_api_v1_ogc_get",

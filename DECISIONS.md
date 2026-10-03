@@ -6,6 +6,52 @@ joining would otherwise re-litigate it.
 
 ---
 
+## D13 · Exports and notifications carry no vendor, and say what they cannot do
+**3 Oct 2026 · architecture**
+
+Two gaps closed the same way, because the same trap sits in both: the obvious
+implementation is an SDK, and an SDK is a supplier chosen in code that cannot
+be changed without a release.
+
+**Exports.** GeoPackage, KML, CSV and Excel over eleven datasets. Nothing was
+installed: a GeoPackage *is* a SQLite database with four metadata tables and a
+documented BLOB, so OGC GeoPackage 1.3 is stdlib `sqlite3` rather than 300 MB
+of GDAL wheels. The KML is written in the dialect `data/kml.py` already reads,
+and `data/check_exports.py` reads every format back **with something that did
+not write it** — the GeoPackage with `sqlite3` against the OGC spec, the KML
+with the importer this platform uses for real PARIVESH boundaries.
+
+**Shapefile is not offered, and `/export/datasets` says so in a sentence.** It
+is still what most Indian government GIS exchanges use, so this is a real gap:
+a binary writer plus a DBF sidecar with a 10-character field-name limit and no
+null support. GeoPackage is what OGC published to replace it. An evaluator who
+discovers a missing format themselves reads it as a platform that does not
+know; one that is told reads it as a scope decision.
+
+**Notifications.** `MINEWATCH_NOTIFY` selects `smtp://`, `webhook://` or
+nothing, the same shape as the object-store decision and for the same reason.
+The webhook backend posts JSON and reads a status code, which is all any
+Indian SMS or WhatsApp gateway needs; `webhook+http://` exists because a
+gateway inside a departmental network is legitimately plaintext — but it has
+to be **spelled out in the configuration**, since what is being posted is an
+officer's phone number and the text of a finding, and the status endpoint
+reports when it is in use.
+
+**The decision that matters is two states, not one.** `unsendable` means
+nothing is configured; `failed` means something was tried and refused.
+Collapsing them would hide a misconfigured mail host behind a state that looks
+expected — and a department would discover in an enquiry that six months of
+notices went nowhere. That is precisely the failure this platform exists to
+prevent one level up, so it would be a poor place to introduce it.
+`data/check_notify.py` asserts the distinction, and asserts that every state
+`deliver()` can return is one the schema's CHECK constraint will store.
+
+**governance.app_user had no email and no phone**, so "notify the assignee"
+was not a deferred feature, it was one that could not be expressed. The
+columns are added in `db/08_notifications.sql`, seeded at `.invalid` — RFC
+2606 guarantees it can never resolve, and a plausible demo address is how a
+test message reaches a real inbox.
+
 ## D12 · Royalty is defined once, in SQL, and the Python copy is held to it
 **2 Oct 2026 · correctness · found by moving the arithmetic**
 
@@ -296,7 +342,7 @@ one place and nothing has to be migrated.
 
 ## Still open
 
-All seven remain open, and two have been added. Four have moved since they were written, and the
+All seven remain open, and three have been added. Four have moved since they were written, and the
 "where it stands" column exists so none of them is decided on stale
 information — the commonest way a decision gets re-litigated here.
 
@@ -310,4 +356,5 @@ information — the commonest way a decision gets re-litigated here.
 | §16.4 evidence position on turnover and prior experience | **pre-award, blocking** | finance / BD | Unchanged. The only item here that blocks the bid rather than the build. |
 | Who approves a filed document, and on what evidence | SRS | Department | **New (D11).** Upload writes `status = 'pending_approval'` and there is no route that moves it. The states exist in `db/01_schema.sql`; the workflow and the authority to run it do not. |
 | Supplementary demands for production filed after a quarter closes | SRS | Department + finance | **New (D12).** A raised demand cannot be re-raised, so a late return's tonnes go uncharged. The platform reports the gap; who may raise a supplementary demand, and on what authority, is not an engineering question. |
+| Shapefile export, and which SMS/email gateway the department will issue credentials for | SRS | Department IT | **New (D13).** Both are supplier questions, not engineering ones: `MINEWATCH_NOTIFY` takes an smtp:// or webhook:// URL today, and shapefile is one dependency and a day whenever a department requires it. |
 | Named owner of the model licence register | SRS | AI/ML + compliance | **May be moot.** D8 decided against an AI/ML service, so there is no model to license. Revisit only if that decision is reversed. |

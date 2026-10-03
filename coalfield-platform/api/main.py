@@ -36,6 +36,7 @@ import ocr
 import intake
 import returns as rtn
 import exports as xp
+import notify
 
 DSN = os.environ.get(
     "DATABASE_URL",
@@ -3217,8 +3218,25 @@ async def enforcement_advance_case(case_id: str, request: Request):
                     row["evidence"], sort_keys=True,
                     separators=(",", ":")).encode()).hexdigest(),
             })))
+
+            # Told, in the same transaction as the move. See _queue().
+            cur.execute("SELECT id FROM mine_master.mine WHERE mine_code = %s",
+                        (row["subject_id"],))
+            subject_mine = cur.fetchone()
+            notified = 0
+            if subject_mine:
+                subj, text = notify.case_assigned(
+                    case_id, to_state, row["subject_id"], note, actor)
+                notified = _queue(
+                    cur, entity="enforcement.case", entity_id=case_id,
+                    mine_id=subject_mine["id"], subject=subj, body=text,
+                    actor=actor)
         conn.commit()
     row["actor_is_unverified"] = not identity.ENABLED
+    # Said out loud. An officer who advances a case and is told nothing about
+    # who was notified has to assume somebody was, which is the assumption
+    # this whole schema exists to stop being necessary.
+    row["notified"] = notified
     return row
 
 
@@ -3508,6 +3526,7 @@ async def revenue_generate_demands(request: Request):
                 WHERE mine_id = %s
             """, (mine["id"],))
             already = {r["period_start"] for r in cur.fetchall()}
+            notified = 0
             try:
                 cur.execute("""
                     INSERT INTO revenue.royalty_demand
@@ -3564,12 +3583,25 @@ async def revenue_generate_demands(request: Request):
                           "quarters": [str(d["period_start"]) for d in raised],
                           "total_due": str(sum(d["total_due"] for d in raised)),
                       })))
+
+                # One message per demand, not one per batch: a quarter is what
+                # falls due, and a single "3 demands raised" note gives an
+                # officer nothing to diarise.
+                for d in raised:
+                    subj, text = notify.demand_due(
+                        mine["mine_code"], d["period_start"], d["total_due"],
+                        d["due_date"], d["total_due"])
+                    notified += _queue(
+                        cur, entity="revenue.royalty_demand",
+                        entity_id=d["id"], mine_id=mine["id"],
+                        subject=subj, body=text, actor=actor)
         conn.commit()
 
     return {"mine_code": mine["mine_code"], "raised": len(raised),
             "demands": raised,
             "already_raised": sorted(str(p) for p in already),
             "understated": understated,
+            "notified": notified,
             "actor_is_unverified": not identity.ENABLED}
 
 
@@ -3920,6 +3952,106 @@ TABULAR_EXPORTS = {
                        "enforcement cases and their state"),
 }
 
+
+def _queue(cur, *, entity, entity_id, mine_id, subject, body, actor,
+           channel="email"):
+    """
+    One row per officer who should be told, written inside the caller's
+    transaction.
+
+    IN THE SAME TRANSACTION AS THE THING IT IS ABOUT, deliberately. A case
+    that advanced and a notification that did not get queued is the silent
+    half of the problem this platform exists for; rolling both back together
+    means an officer never believes somebody was told when nobody was.
+
+    Nothing is SENT here. Delivery is POST /api/v1/notifications/dispatch, so
+    advancing a case never waits on somebody else's mail server.
+    """
+    if mine_id is None:
+        return 0
+    cur.execute("""
+        SELECT username, email, phone FROM governance.v_notify_recipients
+        WHERE mine_id = %s
+    """, (mine_id,))
+    people = cur.fetchall()
+    for who in people:
+        to = who["email"] if channel == "email" else who["phone"]
+        cur.execute("""
+            INSERT INTO governance.notification
+                (channel, recipient, entity, entity_id, mine_id, subject,
+                 body, queued_by)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+        """, (channel, to or "", entity, str(entity_id), mine_id, subject,
+              body, actor))
+    return len(people)
+
+
+@app.get("/api/v1/notifications/status")
+def notifications_status():
+    return notify.status()
+
+
+@app.get("/api/v1/notifications")
+def notifications_list(state: Optional[str] = None,
+                       entity: Optional[str] = None,
+                       limit: int = Query(200, ge=1, le=2000)):
+    """
+    What this platform has told whom. Scoped like everything else: a message
+    about another district's mine is not readable here, because its body
+    quotes the finding.
+    """
+    rows = fetch("""
+        SELECT n.id, n.channel, n.recipient, n.entity, n.entity_id, n.mine_id,
+               m.mine_code, n.subject, n.state, n.backend, n.queued_at,
+               n.queued_by, n.attempted_at, n.detail
+        FROM governance.notification n
+        LEFT JOIN mine_master.mine m ON m.id = n.mine_id
+        WHERE (%s::text IS NULL OR n.state = %s::text)
+          AND (%s::text IS NULL OR n.entity = %s::text)
+        ORDER BY n.id DESC
+        LIMIT %s
+    """, (state, state, entity, entity, limit))
+    by_state = {r["state"]: r["n"] for r in fetch(
+        "SELECT state, count(*) AS n FROM governance.notification "
+        "GROUP BY state")}
+    return {"notifications": rows, "by_state": by_state,
+            "delivery": notify.status()}
+
+
+@app.post("/api/v1/notifications/dispatch")
+def notifications_dispatch(limit: int = Query(50, ge=1, le=500)):
+    """
+    Attempt every queued message, and record what happened to each.
+
+    THIS IS NOT A RETRY LOOP. One attempt per call; a message that failed
+    stays failed with the reason on the row, and re-queuing is a decision
+    somebody makes after reading why. A platform that retried silently would
+    turn a wrong address into a thousand log lines and no information.
+    """
+    actor = _actor()
+    attempted = {"sent": 0, "failed": 0, "unsendable": 0}
+    with db() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT set_config('minewatch.actor', %s, false)",
+                        (actor,))
+            cur.execute("""
+                SELECT id, channel, recipient, subject, body
+                FROM governance.notification
+                WHERE state = 'queued' ORDER BY id LIMIT %s
+            """, (limit,))
+            for n in cur.fetchall():
+                state, backend, detail = notify.deliver(
+                    n["recipient"], n["subject"], n["body"], n["channel"])
+                attempted[state] = attempted.get(state, 0) + 1
+                cur.execute("""
+                    UPDATE governance.notification
+                       SET state = %s, backend = %s, attempted_at = now(),
+                           detail = %s
+                     WHERE id = %s
+                """, (state, backend, detail, n["id"]))
+        conn.commit()
+    return {"attempted": sum(attempted.values()), **attempted,
+            "delivery": notify.status()}
 
 @app.get("/api/v1/export/datasets")
 def export_datasets():

@@ -35,7 +35,7 @@ import os
 import re
 import statistics
 import sys
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs, unquote
@@ -76,6 +76,7 @@ import intake  # noqa: E402
 import returns as rtn  # noqa: E402
 import royalty as royalty_rule  # noqa: E402
 import exports as xp  # noqa: E402
+import notify  # noqa: E402
 import ocr  # noqa: E402
 import case_store  # noqa: E402
 
@@ -3331,6 +3332,95 @@ class QueueApi:
         }
 
 
+class NotifyApi:
+    """
+    The notification log, for the backend that has no database.
+
+    THE RULES AND THE WORDING COME FROM api/notify.py, which both backends
+    import: what a message says, which backends exist, and the difference
+    between 'unsendable' (nothing is configured) and 'failed' (something was
+    tried and refused) are defined once. This class stores rows and nothing
+    else.
+
+    No jurisdiction is applied, because this server has no identity. The
+    deployed backend scopes the log by the mine each message concerns, in
+    db/08_notifications.sql, because a notification body quotes the finding.
+    """
+
+    LOG = ROOT / "data" / "notifications.json"
+
+    def __init__(self, model):
+        self.M = model
+        self.rows = []
+        try:
+            self.rows = json.loads(self.LOG.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            if self.LOG.exists():
+                raise
+
+    def status(self, q):
+        return notify.status()
+
+    def queue(self, *, entity, entity_id, mine_id, subject, body, actor,
+              channel="email"):
+        mine = self.M.mines.get(mine_id)
+        if mine is None:
+            return 0
+        people = [u for u in self.M.users
+                  if u.get("is_active", True)
+                  and (u.get("district_id") in (None, mine["district_id"]))]
+        for u in people:
+            self.rows.append({
+                "id": len(self.rows) + 1, "channel": channel,
+                "recipient": u.get("email")
+                             or f"{u['username']}@minewatch.invalid",
+                "entity": entity, "entity_id": str(entity_id),
+                "mine_id": mine_id, "mine_code": mine["mine_code"],
+                "subject": subject, "body": body, "state": "queued",
+                "backend": None, "queued_by": actor,
+                "queued_at": datetime.now().isoformat(timespec="seconds"),
+                "attempted_at": None, "detail": None})
+        self._flush()
+        return len(people)
+
+    def list(self, q):
+        state = (q.get("state") or "").strip()
+        entity = (q.get("entity") or "").strip()
+        try:
+            limit = max(1, min(2000, int(q.get("limit") or 200)))
+        except ValueError:
+            limit = 200
+        rows = [r for r in self.rows
+                if (not state or r["state"] == state)
+                and (not entity or r["entity"] == entity)]
+        by_state = {}
+        for r in self.rows:
+            by_state[r["state"]] = by_state.get(r["state"], 0) + 1
+        return {"notifications": list(reversed(rows))[:limit],
+                "by_state": by_state, "delivery": notify.status()}
+
+    def dispatch(self, q):
+        try:
+            limit = max(1, min(500, int(q.get("limit") or 50)))
+        except ValueError:
+            limit = 50
+        counts = {"sent": 0, "failed": 0, "unsendable": 0}
+        for r in [x for x in self.rows if x["state"] == "queued"][:limit]:
+            state, backend, detail = notify.deliver(
+                r["recipient"], r["subject"], r["body"], r["channel"])
+            counts[state] = counts.get(state, 0) + 1
+            r.update(state=state, backend=backend, detail=detail,
+                     attempted_at=datetime.now().isoformat(timespec="seconds"))
+        self._flush()
+        return {"attempted": sum(counts.values()), **counts,
+                "delivery": notify.status()}
+
+    def _flush(self):
+        tmp = self.LOG.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self.rows, indent=1), encoding="utf-8")
+        os.replace(tmp, self.LOG)
+
+
 class ExportApi:
     """
     The same exports the FastAPI service offers, from the same registry idea.
@@ -4109,6 +4199,8 @@ class Handler(BaseHTTPRequestHandler):
             f"{B}/storage/status": Handler.storage.status,
             f"{B}/revenue/demands": Handler.filing.list_demands,
             f"{B}/export/datasets": Handler.exports.datasets,
+            f"{B}/notifications": Handler.notify.list,
+            f"{B}/notifications/status": Handler.notify.status,
             f"{B}/enforcement/review-queue": Handler.queue.queue,
             f"{B}/detector/calibration": Handler.calibration.calibration,
             f"{B}/enforcement/cases": Handler.cases.list_cases,
@@ -4332,6 +4424,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._send({"detail": f"invalid JSON: {e}"}, 400)
 
         try:
+            if p == f"{B}/notifications/dispatch":
+                return self._send(Handler.notify.dispatch(
+                    {k: v[0] for k, v in parse_qs(u.query).items()}))
             if p == f"{B}/production":
                 rows = body if isinstance(body, list) else [body]
                 mode = "form" if len(rows) == 1 else "api"
@@ -4344,7 +4439,24 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(Handler.cases.open_case(body), 201)
             m = re.fullmatch(rf"{B}/enforcement/cases/([\w.%/-]+)/events", p)
             if m:
-                return self._send(Handler.cases.advance(unquote(m.group(1)), body))
+                cid = unquote(m.group(1))
+                out = Handler.cases.advance(cid, body)
+                # Queued here too, so the two backends behave the same way
+                # when an officer advances a case. api/notify.py composes the
+                # message; this only decides who gets it.
+                mine = next((mm for mm in Handler.notify.M.mines.values()
+                             if mm.get("mine_code") == out.get("subject_id")),
+                            None)
+                out["notified"] = 0
+                if mine:
+                    subj, text = notify.case_assigned(
+                        cid, out.get("state"), out.get("subject_id"),
+                        body.get("note"), body.get("actor"))
+                    out["notified"] = Handler.notify.queue(
+                        entity="enforcement.case", entity_id=cid,
+                        mine_id=mine["id"], subject=subj, body=text,
+                        actor=body.get("actor") or "preview")
+                return self._send(out)
         except cases_mod.CaseError as e:
             return self._send({"detail": str(e)}, 400)
         except Exception as e:                        # noqa: BLE001
@@ -4467,6 +4579,7 @@ def main():
     Handler.storage = StorageApi(M)
     Handler.filing = FilingApi(M)
     Handler.exports = ExportApi(A, Handler)
+    Handler.notify = NotifyApi(M)
     Handler.queue = QueueApi(ROOT / "data" / "review_queue.json")
     Handler.calibration = CalibrationApi(
         ROOT / "data" / "calibration.json")

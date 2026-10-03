@@ -114,6 +114,13 @@ jobs:
         # quarter, making its royalty demand wrong with nothing to show.
         run: python data/check_returns.py
 
+      - name: Notifications know what they cannot send
+        # The distinction this exists for: 'unsendable' (nothing configured,
+        # normal for a prototype) is not 'failed' (something was tried and
+        # refused). Collapsing them hides a misconfigured mail host behind a
+        # state that looks expected.
+        run: python data/check_notify.py
+
       - name: Exports are the formats they claim to be
         # Every format read back by something that did not write it: the
         # GeoPackage with sqlite3 against OGC 1.3, the KML with data/kml.py --
@@ -329,6 +336,12 @@ jobs:
         # 01_schema.sql is the one definition, and the step below proves the
         # Python implementation the preview needs still agrees with it.
         run: psql -h localhost -U coal -d minewatch -v ON_ERROR_STOP=1 -q -f db/07_revenue_intake.sql
+
+      - name: Load notifications
+        # The contact columns governance.app_user never had, and the log that
+        # records who was told what. Applied last, after the tables whose
+        # events it carries messages about.
+        run: psql -h localhost -U coal -d minewatch -v ON_ERROR_STOP=1 -q -f db/08_notifications.sql
 
       - name: Royalty agrees between Python and SQL
         # Every seeded demand, recomputed with api/royalty.py and compared to
