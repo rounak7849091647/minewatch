@@ -116,7 +116,7 @@ export default function Filing() {
 
       <nav className="filing-tabs">
         {[['document', 'Document'], ['return', 'Production return'],
-          ['revenue', 'Demands & payments']].map(([k, label]) => (
+          ['revenue', 'Demands & payments'], ['export', 'Export']].map(([k, label]) => (
           <button key={k} className={tab === k ? 'on' : ''}
                   onClick={() => setTab(k)}>{label}</button>
         ))}
@@ -131,6 +131,7 @@ export default function Filing() {
       {tab === 'revenue' && (
         <Revenue mineCode={mineCode} mine={mine} busy={busy} setBusy={setBusy} />
       )}
+      {tab === 'export' && <Export busy={busy} setBusy={setBusy} />}
     </div>
   )
 }
@@ -528,6 +529,103 @@ function Revenue({ mineCode, mine, busy, setBusy }) {
                     onClick={() => setPayFor(null)}>Cancel</button>
           </div>
         </form>
+      )}
+    </div>
+  )
+}
+
+
+/* ---------------------------------------------------------------- export */
+
+function Export({ busy, setBusy }) {
+  const [cat, setCat] = useState(null)
+  const [dataset, setDataset] = useState('')
+  const [fmt, setFmt] = useState('gpkg')
+  const [err, setErr] = useState(null)
+  const [done, setDone] = useState(null)
+
+  useEffect(() => {
+    let live = true
+    api.exportDatasets()
+      .then((d) => {
+        if (!live) return
+        setCat(d)
+        if (d.datasets?.length) setDataset(d.datasets[0].name)
+      })
+      .catch((e) => { if (live) setErr(String(e.message || e)) })
+    return () => { live = false }
+  }, [])
+
+  const chosen = cat?.datasets?.find((d) => d.name === dataset)
+  const formats = chosen?.formats || []
+
+  // A format that is not offered for the chosen dataset must not stay
+  // selected: the request would be refused and the officer would read it as
+  // the export being broken.
+  useEffect(() => {
+    if (formats.length && !formats.includes(fmt)) setFmt(formats[0])
+  }, [dataset]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  async function download() {
+    setErr(null); setDone(null); setBusy(true)
+    try {
+      const { blob, filename } = await api.exportFile(dataset, fmt)
+      // An object URL rather than a plain link, because the request has to
+      // carry the bearer token and an <a href> cannot.
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url; a.download = filename
+      document.body.appendChild(a); a.click(); a.remove()
+      setTimeout(() => URL.revokeObjectURL(url), 10000)
+      setDone({ filename, bytes: blob.size })
+    } catch (ex) { setErr(String(ex.message || ex)) } finally { setBusy(false) }
+  }
+
+  return (
+    <div className="filing-form">
+      <p className="muted">
+        Your own data, in the formats your GIS cell already opens. Every export
+        goes through the same policies as the screen it came from, so it
+        carries your districts and no others.
+      </p>
+      {!cat && !err && <p className="muted">Loading…</p>}
+      {err && <p className="filing-err" role="alert">{err}</p>}
+      {cat && (
+        <>
+          <label>
+            <span>Dataset</span>
+            <select value={dataset} onChange={(e) => setDataset(e.target.value)}>
+              {cat.datasets.map((d) => (
+                <option key={d.name} value={d.name}>
+                  {d.name} — {d.about}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            <span>Format</span>
+            <select value={fmt} onChange={(e) => setFmt(e.target.value)}>
+              {formats.map((f) => (
+                <option key={f} value={f}>
+                  {f === 'gpkg' ? 'gpkg — OGC GeoPackage, opens in QGIS'
+                    : f === 'kml' ? 'kml — opens in Google Earth and on a phone'
+                    : f === 'xlsx' ? 'xlsx — Excel'
+                    : f === 'csv' ? 'csv — geometry as WKT'
+                    : f}
+                </option>
+              ))}
+            </select>
+          </label>
+          <button onClick={download} disabled={busy || !dataset}>
+            {busy ? 'Preparing…' : 'Download'}
+          </button>
+          {done && (
+            <div className="filing-ok" role="status">
+              <strong>{done.filename}</strong> — {fmtNum(done.bytes)} bytes.
+            </div>
+          )}
+          <p className="muted"><small>{cat.note}</small></p>
+        </>
       )}
     </div>
   )

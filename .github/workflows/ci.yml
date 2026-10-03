@@ -114,6 +114,14 @@ jobs:
         # quarter, making its royalty demand wrong with nothing to show.
         run: python data/check_returns.py
 
+      - name: Exports are the formats they claim to be
+        # Every format read back by something that did not write it: the
+        # GeoPackage with sqlite3 against OGC 1.3, the KML with data/kml.py --
+        # the importer this platform uses for real PARIVESH lease boundaries.
+        # A writer that produces the right extension and the wrong insides
+        # fails in somebody else's software days later, and they blame QGIS.
+        run: python data/check_exports.py
+
       - name: Routes and parameters match the frozen contract
         # contract/openapi.json is the specification the platform's Spring
         # Boot services are built to. A route or parameter that changes here

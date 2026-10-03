@@ -35,6 +35,7 @@ import objectstore
 import ocr
 import intake
 import returns as rtn
+import exports as xp
 
 DSN = os.environ.get(
     "DATABASE_URL",
@@ -3880,3 +3881,113 @@ def detector_calibration():
         "control_bias": doc.get("control_bias"),
         "by_threshold": s.get("by_threshold") or [],
     }
+
+
+# ======================================================================
+# Export
+#
+# WHY THE REGISTRY CALLS THE HANDLERS. Each entry below is the function that
+# already serves that dataset over HTTP, so an export cannot drift from what
+# the portal shows: there is no second query, no second filter and no second
+# idea of which rows are in scope. The handlers go through db(), so an export
+# is scoped to the officer asking for it exactly as the screen is.
+# ======================================================================
+
+SPATIAL_EXPORTS = {
+    # bbox is explicit. Calling a FastAPI handler directly does not unwrap its
+    # defaults, so an omitted Query(None, ...) parameter arrives as the Query
+    # OBJECT and the handler fails on it -- "'Query' object has no attribute
+    # 'split'". Every parameter a registry entry does not want is passed as
+    # None rather than left to a default that is only a default over HTTP.
+    "mines":       (lambda: mines_geojson(bbox=None),
+                    "mine boundaries, current version"),
+    "pits":        (pits_geojson,            "worked pit outlines"),
+    "dumps":       (dumps_geojson,           "overburden dumps"),
+    "subsidence":  (subsidence_geojson,      "subsidence zones (needs clearance)"),
+    "change":      (change_geojson,          "detected change polygons"),
+    "imported":    (imported_layer,          "boundaries imported from OSM"),
+    "real-sites":  (real_sites_layer,        "real monitored sites"),
+}
+
+TABULAR_EXPORTS = {
+    "demands":        (lambda: revenue_demands(limit=2000)["demands"],
+                       "royalty demands with what has been paid"),
+    "grade-slippage": (lambda: grade_slippage(limit=2000),
+                       "declared grade below third-party analysis"),
+    "watchlist":      (lambda: risk_watchlist(limit=2000),
+                       "mines ranked by risk"),
+    "cases":          (lambda: enforcement_cases(limit=1000)["cases"],
+                       "enforcement cases and their state"),
+}
+
+
+@app.get("/api/v1/export/datasets")
+def export_datasets():
+    """What can be exported, in which formats, and what each one is."""
+    return {
+        "formats": list(xp.FORMATS),
+        "spatial_only": list(xp.SPATIAL_ONLY),
+        "datasets": (
+            [{"name": n, "kind": "spatial", "about": a,
+              "formats": list(xp.FORMATS)}
+             for n, (_f, a) in sorted(SPATIAL_EXPORTS.items())]
+            + [{"name": n, "kind": "tabular", "about": a,
+                "formats": [f for f in xp.FORMATS
+                            if f not in xp.SPATIAL_ONLY and f != "geojson"]}
+               for n, (_f, a) in sorted(TABULAR_EXPORTS.items())]),
+        "note": ("Shapefile is not offered. It is still what most Indian "
+                 "government GIS exchanges use, so this is a real gap: it "
+                 "needs a binary writer and a DBF sidecar with a "
+                 "10-character field-name limit, and GeoPackage is the format "
+                 "OGC published to replace it."),
+    }
+
+
+@app.get("/api/v1/export/{dataset}.{fmt}")
+def export_dataset(dataset: str, fmt: str):
+    from fastapi.responses import Response
+
+    fmt = fmt.lower()
+    if fmt not in xp.FORMATS:
+        raise HTTPException(400, f"{fmt!r} is not a format this platform "
+                                 f"writes; try {', '.join(xp.FORMATS)}")
+    spatial = dataset in SPATIAL_EXPORTS
+    if not spatial and dataset not in TABULAR_EXPORTS:
+        raise HTTPException(
+            404, f"{dataset!r} is not an exportable dataset; "
+                 f"GET /api/v1/export/datasets lists them")
+    if not spatial and fmt in xp.SPATIAL_ONLY:
+        raise HTTPException(
+            400, f"{dataset} has no geometry, so it cannot be written as "
+                 f"{fmt}. Try csv or xlsx.")
+
+    produce = (SPATIAL_EXPORTS if spatial else TABULAR_EXPORTS)[dataset][0]
+    data = produce()
+
+    try:
+        if fmt == "geojson":
+            if not spatial:
+                raise HTTPException(400, f"{dataset} has no geometry")
+            body = json.dumps(data, default=str).encode()
+        elif fmt == "kml":
+            body = xp.to_kml(data, name=f"MineWatch — {dataset}")
+        elif fmt == "gpkg":
+            body = xp.to_gpkg(data, table=dataset.replace("-", "_"))
+        else:
+            rows = xp.flatten(data) if spatial else data
+            body = (xp.to_csv(rows) if fmt == "csv"
+                    else xp.to_xlsx(rows, sheet=dataset))
+    except xp.ExportError as e:
+        raise HTTPException(400, str(e))
+
+    stamp = dt.date.today().isoformat()
+    return Response(
+        content=body, media_type=xp.MEDIA[fmt],
+        headers={
+            "Content-Disposition":
+                f'attachment; filename="minewatch-{dataset}-{stamp}.{fmt}"',
+            # An export is a snapshot of a register that changes. Caching one
+            # is how two officers compare figures from different days and
+            # conclude the platform disagrees with itself.
+            "Cache-Control": "no-store",
+        })

@@ -178,6 +178,22 @@ export const api = {
   caseDetail:   (id) => get(`/enforcement/cases/${encodeURIComponent(id)}`),
   caseTransitions: () => get('/enforcement/transitions'),
   auditVerify:  ()   => get('/enforcement/audit/verify'),
+  exportDatasets: () => get('/export/datasets'),
+  // A download, not a fetch: the browser saves the file and the Authorization
+  // header has to ride on an XHR, so this returns a blob the caller anchors.
+  exportFile: async (dataset, fmt) => {
+    const t = token()
+    const res = await fetch(new URL(`${BASE}/export/${dataset}.${fmt}`,
+                                    window.location.origin),
+      t ? { headers: { Authorization: `Bearer ${t}` } } : undefined)
+    if (!res.ok) {
+      let detail = `${res.status} ${res.statusText}`
+      try { detail = (await res.json()).detail || detail } catch { /* not JSON */ }
+      throw new Error(detail)
+    }
+    return { blob: await res.blob(), filename: `minewatch-${dataset}.${fmt}` }
+  },
+
   // The write side of the register.
   uploadDocument: (file, fields) => postFile('/documents', file, fields),
   fileReturns:    (b) => post('/production', b),

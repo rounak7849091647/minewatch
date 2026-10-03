@@ -75,6 +75,7 @@ import objectstore  # noqa: E402
 import intake  # noqa: E402
 import returns as rtn  # noqa: E402
 import royalty as royalty_rule  # noqa: E402
+import exports as xp  # noqa: E402
 import ocr  # noqa: E402
 import case_store  # noqa: E402
 
@@ -3330,6 +3331,94 @@ class QueueApi:
         }
 
 
+class ExportApi:
+    """
+    The same exports the FastAPI service offers, from the same registry idea.
+
+    EACH ENTRY CALLS THE HANDLER THAT ALREADY SERVES THAT DATASET, so an
+    export cannot drift from what the portal shows: no second query, no
+    second filter. The formats come from api/exports.py, which both backends
+    import, so a KML written here and a KML written there are the same
+    dialect -- and data/check_exports.py reads both back with data/kml.py.
+    """
+
+    def __init__(self, api, handler):
+        self.A = api
+        self.H = handler
+
+    def _registry(self):
+        A, H = self.A, self.H
+        spatial = {
+            "mines":      (lambda: A.mines_geojson({}), "mine boundaries, current version"),
+            "pits":       (lambda: A.pits_geojson({}), "worked pit outlines"),
+            "dumps":      (lambda: A.dumps_geojson({}), "overburden dumps"),
+            "subsidence": (lambda: A.subsidence_geojson({}), "subsidence zones (needs clearance)"),
+            "change":     (lambda: A.change_layer({}), "detected change polygons"),
+            "imported":   (lambda: A.imported_layer({}), "boundaries imported from OSM"),
+            "real-sites": (lambda: A.real_sites_layer({}), "real monitored sites"),
+        }
+        tabular = {
+            "demands":        (lambda: H.filing.list_demands({"limit": 2000})["demands"],
+                               "royalty demands with what has been paid"),
+            "grade-slippage": (lambda: A.grade_slippage({"limit": 2000}),
+                               "declared grade below third-party analysis"),
+            "watchlist":      (lambda: A.watchlist({"limit": 2000}),
+                               "mines ranked by risk"),
+            "cases":          (lambda: H.cases.list_cases({"limit": 1000})["cases"],
+                               "enforcement cases and their state"),
+        }
+        return spatial, tabular
+
+    def datasets(self, q):
+        spatial, tabular = self._registry()
+        return {
+            "formats": list(xp.FORMATS),
+            "spatial_only": list(xp.SPATIAL_ONLY),
+            "datasets": (
+                [{"name": n, "kind": "spatial", "about": a,
+                  "formats": list(xp.FORMATS)}
+                 for n, (_f, a) in sorted(spatial.items())]
+                + [{"name": n, "kind": "tabular", "about": a,
+                    "formats": [f for f in xp.FORMATS
+                                if f not in xp.SPATIAL_ONLY and f != "geojson"]}
+                   for n, (_f, a) in sorted(tabular.items())]),
+            "note": ("Shapefile is not offered. It is still what most Indian "
+                     "government GIS exchanges use, so this is a real gap: it "
+                     "needs a binary writer and a DBF sidecar with a "
+                     "10-character field-name limit, and GeoPackage is the "
+                     "format OGC published to replace it."),
+        }
+
+    def export(self, dataset, fmt):
+        """Returns (body, media_type, filename) or raises xp.ExportError."""
+        spatial_reg, tabular_reg = self._registry()
+        fmt = (fmt or "").lower()
+        if fmt not in xp.FORMATS:
+            raise xp.ExportError(f"{fmt!r} is not a format this platform "
+                                 f"writes; try {', '.join(xp.FORMATS)}")
+        spatial = dataset in spatial_reg
+        if not spatial and dataset not in tabular_reg:
+            raise KeyError(dataset)
+        if not spatial and fmt in xp.SPATIAL_ONLY:
+            raise xp.ExportError(f"{dataset} has no geometry, so it cannot be "
+                                 f"written as {fmt}. Try csv or xlsx.")
+        data = (spatial_reg if spatial else tabular_reg)[dataset][0]()
+        if fmt == "geojson":
+            if not spatial:
+                raise xp.ExportError(f"{dataset} has no geometry")
+            body = json.dumps(data, default=str).encode()
+        elif fmt == "kml":
+            body = xp.to_kml(data, name=f"MineWatch \u2014 {dataset}")
+        elif fmt == "gpkg":
+            body = xp.to_gpkg(data, table=dataset.replace("-", "_"))
+        else:
+            rows = xp.flatten(data) if spatial else data
+            body = (xp.to_csv(rows) if fmt == "csv"
+                    else xp.to_xlsx(rows, sheet=dataset))
+        stamp = date.today().isoformat()
+        return body, xp.MEDIA[fmt], f"minewatch-{dataset}-{stamp}.{fmt}"
+
+
 class FilingApi:
     """
     Production returns, royalty demands and payments, filed into the preview.
@@ -3837,6 +3926,18 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _send_bytes(self, body, media_type, filename):
+        """A download. Same shape as _send, for the things that are not JSON."""
+        self.send_response(200)
+        self.send_header("Content-Type", media_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Content-Disposition",
+                         f'attachment; filename="{filename}"')
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.end_headers()
+        self.wfile.write(body)
+
     def _static(self, path):
         # The SPA fallback exists so deep links into the app work. It must not
         # swallow requests for things that are not app routes: a WMS GetMap
@@ -4007,6 +4108,7 @@ class Handler(BaseHTTPRequestHandler):
             f"{B}/health": A.health,
             f"{B}/storage/status": Handler.storage.status,
             f"{B}/revenue/demands": Handler.filing.list_demands,
+            f"{B}/export/datasets": Handler.exports.datasets,
             f"{B}/enforcement/review-queue": Handler.queue.queue,
             f"{B}/detector/calibration": Handler.calibration.calibration,
             f"{B}/enforcement/cases": Handler.cases.list_cases,
@@ -4131,6 +4233,20 @@ class Handler(BaseHTTPRequestHandler):
         m = re.fullmatch(rf"{B}/exploration/blocks/(\d+)", p)
         if m:
             return A.block_assess(int(m.group(1)))
+        m = re.fullmatch(rf"{B}/export/([a-z-]+)\.([a-z]+)", p)
+        if m:
+            try:
+                body, media, filename = Handler.exports.export(
+                    m.group(1), m.group(2))
+            except KeyError:
+                return self._send({"detail": f"{m.group(1)!r} is not an "
+                                             f"exportable dataset; "
+                                             f"GET {B}/export/datasets lists "
+                                             f"them"}, 404)
+            except xp.ExportError as e:
+                return self._send({"detail": str(e)}, 400)
+            return self._send_bytes(body, media, filename)
+
         m = re.fullmatch(rf"{B}/documents/(\d+)", p)
         if m:
             return A.doc_detail(int(m.group(1)))
@@ -4350,6 +4466,7 @@ def main():
         case_store.CaseStore(ROOT / "data" / "enforcement_cases.json"))
     Handler.storage = StorageApi(M)
     Handler.filing = FilingApi(M)
+    Handler.exports = ExportApi(A, Handler)
     Handler.queue = QueueApi(ROOT / "data" / "review_queue.json")
     Handler.calibration = CalibrationApi(
         ROOT / "data" / "calibration.json")

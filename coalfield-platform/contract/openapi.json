@@ -4121,6 +4121,69 @@
     "summary": "Sweep"
    }
   },
+  "/api/v1/export/datasets": {
+   "get": {
+    "description": "What can be exported, in which formats, and what each one is.",
+    "operationId": "export_datasets_api_v1_export_datasets_get",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     }
+    },
+    "summary": "Export Datasets"
+   }
+  },
+  "/api/v1/export/{dataset}.{fmt}": {
+   "get": {
+    "operationId": "export_dataset_api_v1_export__dataset___fmt__get",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "dataset",
+      "required": true,
+      "schema": {
+       "title": "Dataset",
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "fmt",
+      "required": true,
+      "schema": {
+       "title": "Fmt",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Export Dataset"
+   }
+  },
   "/api/v1/health": {
    "get": {
     "description": "Status, and what this backend can actually do.\n\nThe capability block is not decoration: the frontend uses it to decide\nwhether to offer the GeoServer-backed offline basemap, which only exists\non this stack. Advertising it where it does not exist gave a blank map.",
