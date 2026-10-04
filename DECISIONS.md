@@ -39,6 +39,14 @@ That is a **25× cost for the security model** on one fused spatial query. It
 is a real characteristic of PostgreSQL RLS rather than a defect in the
 policies, and it was not known because nothing had measured it.
 
+**It is worse on slower hardware, which is the part that matters.** On a
+GitHub runner the same endpoint measured **23.5 s at p95** against 7 s on a
+laptop — the cost does not scale linearly with CPU, because the nested loop
+is doing 12,180 geodesic distances per request and losing the index costs
+more the less CPU there is. A pilot on modest departmental hardware would be
+worse again, so this is a thing to settle before real volumes rather than
+after.
+
 **Not fixed here, deliberately.** The plausible routes — marking policy
 functions `LEAKPROOF`, materialising the conflict view, or giving the
 watchlist a narrower query that does not fan out across eight policed views —
