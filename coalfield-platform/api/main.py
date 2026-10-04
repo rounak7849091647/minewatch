@@ -4000,6 +4000,46 @@ async def revenue_record_payment(request: Request):
     return row
 
 
+@app.get("/api/v1/documents")
+def documents_list(status: Optional[str] = None,
+                   mine_code: Optional[str] = None,
+                   category: Optional[str] = None,
+                   limit: int = Query(200, ge=1, le=2000)):
+    """
+    The register, filtered. What an approval queue is built on.
+
+    THERE WAS NO WAY TO LIST DOCUMENTS BY STATUS. /documents/search looks
+    inside page text, /documents/coverage counts per mine, and
+    /documents/{id} needs an id you already have -- so "what is waiting for me
+    to approve" could not be asked. A decision route nobody can find the work
+    for is a decision route nobody uses.
+
+    `awaiting` is counted across the whole register in scope, not just the
+    page returned, because a queue that says "12" when it means "12 on this
+    page" is how a backlog gets missed.
+    """
+    rows = fetch("""
+        SELECT d.id, d.mine_id, m.mine_code, m.mine_name, di.name AS district,
+               d.category, d.title, d.version, d.status, d.valid_until,
+               d.page_count, d.ocr_status, d.uploaded_by, d.uploaded_at,
+               (d.object_key IS NOT NULL) AS has_file,
+               (SELECT count(*) FROM documents.document_review r
+                 WHERE r.document_id = d.id) AS decisions
+        FROM documents.document d
+        JOIN mine_master.mine m     ON m.id = d.mine_id
+        JOIN mine_master.district di ON di.id = m.district_id
+        WHERE (%s::text IS NULL OR d.status = %s::text)
+          AND (%s::text IS NULL OR m.mine_code = %s::text)
+          AND (%s::text IS NULL OR d.category = %s::text)
+        ORDER BY d.uploaded_at DESC, d.id DESC
+        LIMIT %s
+    """, (status, status, mine_code, mine_code, category, category, limit))
+    by_status = {r["status"]: r["n"] for r in fetch(
+        "SELECT status, count(*) AS n FROM documents.document GROUP BY status")}
+    return {"documents": rows, "by_status": by_status,
+            "awaiting": by_status.get("pending_approval", 0)}
+
+
 @app.post("/api/v1/documents", status_code=201)
 async def document_upload(file: UploadFile = File(...),
                           mine_code: str = Form(...),

@@ -178,6 +178,12 @@ export const api = {
   caseDetail:   (id) => get(`/enforcement/cases/${encodeURIComponent(id)}`),
   caseTransitions: () => get('/enforcement/transitions'),
   auditVerify:  ()   => get('/enforcement/audit/verify'),
+  documents:      (p) => get('/documents', p),
+  documentReviews:(id) => get(`/documents/${id}/reviews`),
+  decideDocument: (id, b) => post(`/documents/${id}/decision`, b),
+  fileDespatch:   (b) => post('/despatch', b),
+  supplementDemands: (b) => post('/revenue/demands/supplement', b),
+
   exportDatasets: () => get('/export/datasets'),
   // A download, not a fetch: the browser saves the file and the Authorization
   // header has to ride on an XHR, so this returns a blob the caller anchors.

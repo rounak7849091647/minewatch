@@ -97,7 +97,12 @@ export default function Filing() {
           you can read: a mine outside your districts is not in the list, and
           the database refuses the filing as well.
         </p>
-        <label className="filing-mine">
+        {/* Only the tabs that file AGAINST a mine show the selector.
+            Approvals and Export work across the officer's whole
+            jurisdiction, and a mine picker above them implies a filter that
+            is not being applied. */}
+        <label className="filing-mine"
+               hidden={tab === 'approvals' || tab === 'export'}>
           <span>Mine</span>
           <select value={mineCode} onChange={(e) => setMineCode(e.target.value)}>
             {list.map((m) => (
@@ -115,7 +120,8 @@ export default function Filing() {
       </header>
 
       <nav className="filing-tabs">
-        {[['document', 'Document'], ['return', 'Production return'],
+        {[['document', 'Document'], ['approvals', 'Approvals'],
+          ['return', 'Production return'],
           ['revenue', 'Demands & payments'], ['export', 'Export']].map(([k, label]) => (
           <button key={k} className={tab === k ? 'on' : ''}
                   onClick={() => setTab(k)}>{label}</button>
@@ -131,6 +137,7 @@ export default function Filing() {
       {tab === 'revenue' && (
         <Revenue mineCode={mineCode} mine={mine} busy={busy} setBusy={setBusy} />
       )}
+      {tab === 'approvals' && <Approvals busy={busy} setBusy={setBusy} />}
       {tab === 'export' && <Export busy={busy} setBusy={setBusy} />}
     </div>
   )
@@ -626,6 +633,237 @@ function Export({ busy, setBusy }) {
           )}
           <p className="muted"><small>{cat.note}</small></p>
         </>
+      )}
+    </div>
+  )
+}
+
+
+/* ------------------------------------------------------------- approvals */
+
+const DECISIONS = [
+  ['approved', 'Approve'],
+  ['rejected', 'Reject'],
+  ['draft', 'Return to the filer'],
+]
+
+/**
+ * What is waiting to be decided, and deciding it.
+ *
+ * THIS VIEW EXISTS BECAUSE THE ROUTES DID AND NOBODY COULD REACH THEM. An
+ * upload has landed in `pending_approval` since the repository became
+ * writable; the decision routes landed a commit later; and until this,
+ * finding the work meant knowing a document id. A decision route nobody can
+ * find the work for is a decision route nobody uses.
+ *
+ * WHAT IT REFUSES TO DO:
+ *
+ * 1. It does not decide which buttons an officer may press. The server
+ *    answers 403 with the roles that may decide, and that message is shown
+ *    verbatim -- hiding the buttons would teach an officer the feature does
+ *    not exist rather than that they do not hold the role.
+ *
+ * 2. It does not let a rejection be sent without a reason. The server
+ *    requires one; so does the form, because discovering it after typing
+ *    nothing is a worse way to learn the rule.
+ *
+ * 3. It does not re-sort or re-count. `awaiting` is the server's count over
+ *    the whole register in scope, not the length of this page -- a queue that
+ *    says 12 when it means 12 on this page is how a backlog gets missed.
+ */
+function Approvals({ busy, setBusy }) {
+  const [data, setData] = useState(null)
+  const [err, setErr] = useState(null)
+  const [reload, setReload] = useState(0)
+  const [showing, setShowing] = useState('pending_approval')
+  const [open, setOpen] = useState(null)
+  const [reviews, setReviews] = useState(null)
+  const [note, setNote] = useState('')
+  const [done, setDone] = useState(null)
+
+  useEffect(() => {
+    let live = true
+    setErr(null)
+    api.documents({ status: showing || undefined, limit: 100 })
+      .then((d) => { if (live) setData(d) })
+      .catch((e) => { if (live) setErr(String(e.message || e)) })
+    return () => { live = false }
+  }, [showing, reload])
+
+  useEffect(() => {
+    if (!open) { setReviews(null); return }
+    let live = true
+    api.documentReviews(open.id)
+      .then((r) => { if (live) setReviews(r.reviews || []) })
+      .catch(() => { if (live) setReviews([]) })
+    return () => { live = false }
+  }, [open])
+
+  async function decide(to_status) {
+    setErr(null); setDone(null); setBusy(true)
+    try {
+      const r = await api.decideDocument(open.id, {
+        to_status, note: note.trim() || undefined,
+      })
+      setDone({ id: open.id, title: open.title, to_status,
+                notified: r.notified })
+      setOpen(null); setNote('')
+      setReload((n) => n + 1)
+    } catch (ex) { setErr(String(ex.message || ex)) } finally { setBusy(false) }
+  }
+
+  const counts = data?.by_status || {}
+  const rows = data?.documents || []
+
+  return (
+    <div className="filing-form">
+      <p className="muted">
+        A document is filed by one officer and cleared by another. Who may
+        clear it is a role in the Department&rsquo;s own register, so this
+        screen shows the work and the server decides the authority.
+      </p>
+
+      <div className="filing-tabs">
+        {[['pending_approval', 'Awaiting'], ['approved', 'Approved'],
+          ['rejected', 'Rejected'], ['', 'All']].map(([k, label]) => (
+          <button key={k || 'all'} className={showing === k ? 'on' : ''}
+                  onClick={() => { setShowing(k); setOpen(null) }}>
+            {label}
+            {/* 0, not blank. An absent count reads as "unknown" rather than
+                "none", and an empty queue is the one state an officer most
+                wants stated. `All` has no single count, so it shows none. */}
+            {k !== '' && <span className="count"> {counts[k] || 0}</span>}
+          </button>
+        ))}
+      </div>
+
+      {data && (
+        <p className="muted">
+          <strong>{data.awaiting}</strong> document(s) awaiting a decision in
+          your districts.
+        </p>
+      )}
+      {err && <p className="filing-err" role="alert">{err}</p>}
+      {done && (
+        <div className="filing-ok" role="status">
+          <strong>{done.title}</strong> — {done.to_status.replace('_', ' ')}.
+          {done.notified > 0 && ` ${done.notified} officer(s) notified.`}
+        </div>
+      )}
+      {!data && !err && <p className="muted">Loading…</p>}
+
+      <table className="filing-table">
+        <thead>
+          <tr>
+            <th>Document</th><th>Mine</th><th>Filed by</th>
+            <th>Status</th><th></th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((d) => (
+            <tr key={d.id}>
+              <td>
+                {d.title}
+                <br />
+                <small className="muted">
+                  {d.category} · v{d.version} · {d.page_count} page(s)
+                  {d.ocr_status === 'ocr_required' && ' · not searchable'}
+                </small>
+              </td>
+              <td>{d.mine_code}<br /><small className="muted">{d.district}</small></td>
+              <td>{d.uploaded_by}<br /><small className="muted">{fmtDate(d.uploaded_at)}</small></td>
+              <td><code>{d.status.replace('_', ' ')}</code></td>
+              <td>
+                <button onClick={() => { setOpen(d); setNote(''); setDone(null) }}>
+                  {d.status === 'pending_approval' ? 'Decide' : 'Open'}
+                </button>
+              </td>
+            </tr>
+          ))}
+          {data && rows.length === 0 && (
+            <tr><td colSpan="5" className="muted">
+              {showing === 'pending_approval'
+                ? 'Nothing is waiting for a decision.'
+                : 'No documents with that status.'}
+            </td></tr>
+          )}
+        </tbody>
+      </table>
+
+      {open && (
+        <div className="filing-form filing-pay">
+          <h3>{open.title}</h3>
+          <p className="muted">
+            {open.mine_code} — {open.mine_name} · {open.category} · version{' '}
+            {open.version} · filed by {open.uploaded_by} on{' '}
+            {fmtDate(open.uploaded_at)}
+            {open.valid_until && <> · valid until {fmtDate(open.valid_until)}</>}
+          </p>
+          {open.ocr_status === 'ocr_required' && (
+            <p className="warn">
+              This document is not searchable — its text could not be read, so
+              nothing has checked its contents against the register.
+            </p>
+          )}
+          {open.has_file && (
+            <p className="hint">
+              <a href={`/api/v1/documents/${open.id}/file`}
+                 target="_blank" rel="noreferrer">Open the filed document</a>
+              {' '}before deciding. The bytes are what was filed; the metadata
+              is what somebody typed.
+            </p>
+          )}
+
+          {reviews && reviews.length > 0 && (
+            <>
+              <h3>How it got here</h3>
+              <ul className="reviewtrail">
+                {reviews.map((r) => (
+                  <li key={r.id}>
+                    <strong>{r.to_status.replace('_', ' ')}</strong> by{' '}
+                    {r.actor} <em>({r.actor_role})</em> on {fmtDate(r.decided_at)}
+                    {r.note && <> — {r.note}</>}
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+
+          {open.status === 'pending_approval' ? (
+            <>
+              <label>
+                <span>
+                  Note <em>(required to reject — the officer who filed it has
+                  to be told what was wrong)</em>
+                </span>
+                <input value={note} onChange={(e) => setNote(e.target.value)}
+                       placeholder="What you checked, or what is wrong with it" />
+              </label>
+              <div className="filing-actions">
+                {DECISIONS.map(([to, label]) => (
+                  <button key={to} type="button"
+                          className={to === 'approved' ? '' : 'ghost'}
+                          disabled={busy || (to === 'rejected' && !note.trim())}
+                          onClick={() => decide(to)}>
+                    {label}
+                  </button>
+                ))}
+                <button type="button" className="ghost"
+                        onClick={() => setOpen(null)}>Close</button>
+              </div>
+            </>
+          ) : (
+            <div className="filing-actions">
+              <p className="muted">
+                This document is {open.status.replace('_', ' ')}. A decided
+                document is not re-decided — a change of mind is a new version,
+                which leaves both on the record.
+              </p>
+              <button type="button" className="ghost"
+                      onClick={() => setOpen(null)}>Close</button>
+            </div>
+          )}
+        </div>
       )}
     </div>
   )
