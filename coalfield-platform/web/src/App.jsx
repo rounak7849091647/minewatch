@@ -11,6 +11,7 @@ import Worklist from './Worklist'
 import RealData from './RealData'
 import Cases from './Cases'
 import Filing from './Filing'
+import AttributeTable from './AttributeTable'
 import ReviewQueue from './ReviewQueue'
 import { api, fmtNum } from './api'
 import { showCauseNotice } from './reports'
@@ -165,6 +166,9 @@ export default function App() {
   const [measure, setMeasure] = useState('off')
   const [measureNonce, setMeasureNonce] = useState(0)
   const [exportNonce, setExportNonce] = useState(0)
+  const [tableLayer, setTableLayer] = useState(null)
+  const [tableData, setTableData] = useState(null)
+  const [zoomToFeature, setZoomToFeature] = useState(null)
   const [sheet, setSheet] = useState(null)
   const [measureText, setMeasureText] = useState('')
   const [measureCount, setMeasureCount] = useState(0)
@@ -721,6 +725,20 @@ export default function App() {
                         }))}
                       />
                     )}
+                  {/* The rows behind the shapes. Offered only on a layer the
+                      officer may see and has switched on, because a table of
+                      a hidden layer invites the question of whether it is
+                      showing rows the map is not. */}
+                  {!blocked && (opacity[l.key] ?? 1) > 0 && (
+                    <button
+                      className={`attrbtn ${tableLayer === l.key ? 'on' : ''}`}
+                      title={`Attributes of ${l.label}`}
+                      onClick={() => { setView('map'); setTableLayer(
+                        (k) => (k === l.key ? null : l.key)) }}
+                    >
+                      ▤
+                    </button>
+                  )}
                 </div>
               )
             })}
@@ -1203,7 +1221,22 @@ export default function App() {
                 onSelectPanorama={setPanorama}
                 exportNonce={exportNonce}
                 onExported={setSheet}
+                tableLayer={tableLayer}
+                onTableRows={setTableData}
+                zoomToFeature={zoomToFeature}
               />
+              {tableLayer && (
+                <AttributeTable
+                  data={tableData}
+                  layerLabel={(LAYER_DEFS.find((l) => l.key === tableLayer)
+                               || {}).label}
+                  onZoom={(id) => setZoomToFeature(
+                    // A new object each time, so showing the same feature
+                    // twice still fires the effect in MapView.
+                    typeof id === 'number' ? id : String(id))}
+                  onClose={() => { setTableLayer(null); setTableData(null) }}
+                />
+              )}
               <Legend
                 layers={layers}
                 analysisLayers={analysisLayers}

@@ -231,20 +231,56 @@ def main():
                 check("and the Executive can clear it in the UI",
                       "approved" in cleared.lower(), cleared[:160])
 
+            # ---- 4. the attribute table --------------------------------
+            page.evaluate("""() => {
+                [...document.querySelectorAll('.tabs button')]
+                    .find(b => b.textContent.trim() === 'Map').click();
+            }""")
+            page.wait_for_selector(".ol-viewport", timeout=args.timeout)
+            page.evaluate("""() => {
+                const f = [...document.querySelectorAll(
+                    'button, [role=button], h3, .foldhead')]
+                    .find(e => e.textContent.trim().startsWith('Map layers'));
+                if (f) f.click();
+            }""")
+            page.wait_for_selector(".layer .attrbtn", timeout=args.timeout)
+            page.click(".layer .attrbtn")
+            page.wait_for_selector(".attrtable tbody tr", timeout=args.timeout)
+            page.wait_for_timeout(1500)
+            table = page.evaluate("""() => ({
+                rows: document.querySelectorAll('.attrtable tbody tr').length,
+                cols: [...document.querySelectorAll('.attrtable th')]
+                        .map(t => t.textContent.trim()).filter(Boolean),
+            })""")
+            check(f"the attribute table lists the layer's features "
+                  f"({table['rows']} rows)", table["rows"] > 0, table)
+            check("and names columns taken from the data",
+                  len(table["cols"]) > 3, table["cols"])
+
+            # Zoom: the scale line is the honest observable here, because the
+            # map object is not exposed and a centre read from the DOM would
+            # be reading our own input back.
+            before = page.inner_text(".ol-scale-line-inner")
+            page.click(".attrtable tbody tr button")
+            page.wait_for_timeout(2500)
+            after = page.inner_text(".ol-scale-line-inner")
+            check("showing a row moves the map to that feature",
+                  before != after, f"scale line stayed at {before!r}")
+
             exec_ctx.close()
         finally:
             browser.close()
 
     print()
-    if checks < 9:
+    if checks < 12:
         print(f"FAILED - only {checks} checks ran")
         return 1
     if failures:
         print(f"FAILED - {len(failures)} check(s): {', '.join(failures)}")
         return 1
     print(f"PASSED - {checks} checks. The portal signs an officer in, draws "
-          f"the map, shows them only their own districts, and files and "
-          f"clears a document.")
+          f"the map, shows them only their own districts, reads a layer's "
+          f"rows, and files and clears a document.")
     return 0
 
 
