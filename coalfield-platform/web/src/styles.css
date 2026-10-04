@@ -1135,6 +1135,10 @@ ol.casehistory span { color: var(--muted); }
 .filing-head .muted { font-size: 12px; line-height: 1.5; margin: 0 0 10px; }
 .filing-mine { display: flex; flex-direction: column; gap: 4px; font-size: 12px;
   font-weight: 600; margin-bottom: 12px; }
+/* `display: flex` beats the user agent's `[hidden] { display: none }`, so the
+   attribute alone left the selector on screen while the DOM reported it
+   hidden. Any rule that sets display has to say this itself. */
+.filing-mine[hidden] { display: none; }
 .filing-mine select { padding: 7px 8px; border: 1px solid var(--line);
   border-radius: 6px; font-size: 13px; background: #fff; }
 
@@ -1202,3 +1206,9 @@ ol.casehistory span { color: var(--muted); }
   .filing-table td { display: flex; justify-content: space-between;
     border: 0; padding: 3px 8px; }
 }
+
+.filing-tabs .count { font-size: 10px; color: var(--muted); font-weight: 400; }
+.filing-tabs button.on .count { color: var(--accent); }
+.reviewtrail { margin: 0; padding-left: 18px; font-size: 12px; line-height: 1.7; }
+.reviewtrail em { color: var(--muted); font-style: normal; }
+.filing-form .hint a { color: var(--accent); }

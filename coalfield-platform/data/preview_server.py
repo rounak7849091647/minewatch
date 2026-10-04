@@ -4001,6 +4001,40 @@ class StorageApi:
         tmp.write_text(json.dumps(held, indent=1), encoding="utf-8")
         os.replace(tmp, self.UPLOADS)
 
+    def list_documents(self, q):
+        """The counterpart of GET /documents; see the note on the route."""
+        M = self.M
+        status = (q.get("status") or "").strip()
+        mine_code = (q.get("mine_code") or "").strip()
+        category = (q.get("category") or "").strip()
+        try:
+            limit = max(1, min(2000, int(q.get("limit") or 200)))
+        except ValueError:
+            limit = 200
+        out = []
+        for d in M.docs:
+            mine = M.mines.get(d["mine_id"])
+            if mine is None:
+                continue
+            if status and d.get("status") != status:
+                continue
+            if mine_code and mine["mine_code"] != mine_code:
+                continue
+            if category and d.get("category") != category:
+                continue
+            out.append({**d, "mine_code": mine["mine_code"],
+                        "mine_name": mine["mine_name"],
+                        "district": M.districts[mine["district_id"]]["name"],
+                        "has_file": bool(d.get("object_key")),
+                        "decisions": sum(1 for r in self._reviews
+                                         if r["document_id"] == d["id"])})
+        out.sort(key=lambda r: r["id"], reverse=True)
+        by_status = {}
+        for d in M.docs:
+            by_status[d.get("status")] = by_status.get(d.get("status"), 0) + 1
+        return {"documents": out[:limit], "by_status": by_status,
+                "awaiting": by_status.get("pending_approval", 0)}
+
     def decide(self, doc_id, body, actor="preview"):
         """
         The counterpart of POST /documents/{id}/decision.
@@ -4424,6 +4458,7 @@ class Handler(BaseHTTPRequestHandler):
             f"{B}/documents/search": A.doc_search,
             f"{B}/documents/discrepancies": A.doc_discrepancies,
             f"{B}/documents/coverage": A.doc_coverage,
+            f"{B}/documents": Handler.storage.list_documents,
             f"{B}/notices/grounds": A.notice_grounds,
             f"{B}/imported/report": A.imported_report,
             f"{B}/worklist": A.worklist,

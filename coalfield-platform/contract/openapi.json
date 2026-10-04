@@ -2032,6 +2032,93 @@
    }
   },
   "/api/v1/documents": {
+   "get": {
+    "description": "The register, filtered. What an approval queue is built on.\n\nTHERE WAS NO WAY TO LIST DOCUMENTS BY STATUS. /documents/search looks\ninside page text, /documents/coverage counts per mine, and\n/documents/{id} needs an id you already have -- so \"what is waiting for me\nto approve\" could not be asked. A decision route nobody can find the work\nfor is a decision route nobody uses.\n\n`awaiting` is counted across the whole register in scope, not just the\npage returned, because a queue that says \"12\" when it means \"12 on this\npage\" is how a backlog gets missed.",
+    "operationId": "documents_list_api_v1_documents_get",
+    "parameters": [
+     {
+      "in": "query",
+      "name": "status",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Status"
+      }
+     },
+     {
+      "in": "query",
+      "name": "mine_code",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Mine Code"
+      }
+     },
+     {
+      "in": "query",
+      "name": "category",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Category"
+      }
+     },
+     {
+      "in": "query",
+      "name": "limit",
+      "required": false,
+      "schema": {
+       "default": 200,
+       "maximum": 2000,
+       "minimum": 1,
+       "title": "Limit",
+       "type": "integer"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Documents List"
+   },
    "post": {
     "description": "File a document against a mine.\n\nTHE ORDER OF OPERATIONS IS THE DESIGN. The rows go in first, inside a\ntransaction, and the bytes are written last, before the commit. Put the\nbytes first and a failed INSERT -- an officer uploading into a district\nthey cannot read, say -- leaves an object nobody can reach and nothing\nrefers to, and api/objectstore.py has no delete to tidy it with, on\npurpose: an evidence store that can remove objects is an evidence store\nthat can be made to. This way the only lost race is a store write that\nsucceeds and a commit that then fails, which leaves an orphan object and\nno false record, rather than a record pointing at nothing.\n\nWHAT THE DATABASE DECIDES, NOT THIS HANDLER. The mine lookup goes through\nthe same policies as every other read, so a mine outside the caller's\ndistricts is simply not found -- and db/06_document_intake.sql's INSERT\npolicy refuses the write as well, so the handler could be wrong about the\nlookup and the row still would not land.",
     "operationId": "document_upload_api_v1_documents_post",
