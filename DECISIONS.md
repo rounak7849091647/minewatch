@@ -6,6 +6,55 @@ joining would otherwise re-litigate it.
 
 ---
 
+## D16 · Three loops closed: the mechanism is built, the appointment is not
+**4 Oct 2026 · workflow · closes D11 and D12**
+
+**Document approval (closes D11).** D11 left this open on the grounds that who
+approves is not an engineering question. That was half right: the *appointment*
+is the Department's, and the **mechanism** always existed — `approver` has been
+a row in `governance.app_role` since the first schema. So the roles that may
+decide are a table, `documents.approver_role`, and which officers hold them is
+the Department's register, read at request time rather than from the token.
+An officer removed from the register loses the authority at the next request,
+not at the next token refresh.
+
+The transitions are data, in `documents.review_transition`, for the reason
+`enforcement.transition` is: psql is a client too. **Approved and rejected are
+terminal** — a decided document is decided, and changing the decision means
+filing a new version, which leaves both on the record. A platform whose
+approvals can be quietly reversed cannot answer "who cleared this and when".
+
+**Despatch.** No decision was ever attached to this. `07_revenue_intake.sql`
+withheld the grant on the stated grounds that a privilege no code uses is a
+privilege nobody is watching. The code exists now, so the grant follows it.
+
+**Supplementary demands (closes D12).** `/revenue/demands/generate` has
+reported `understated` quarters since it was written, because a visible
+revenue leak beats a hidden one — and could not charge them, because
+`revenue.royalty_demand` is UNIQUE on `(mine_id, period_start)`. That rule is
+right for originals and is now a **partial** unique index: a plain
+`UNIQUE (mine_id, period_start, supplements_id)` would not do, since NULLs do
+not conflict in PostgreSQL and two originals would both be accepted.
+
+**The platform still does not decide whether to raise one.** That remains the
+Department's: a supplementary demand restarts a clock and may need a hearing.
+The route raises the quarters it is told to raise and refuses to invent the
+list.
+
+**Two bugs found by running it, both the same shape — a check that was skipped
+rather than wrong:**
+
+- The trigger guarded its transition check with
+  `IF NEW.status IS DISTINCT FROM OLD.status`, so `approved → approved` passed
+  as a no-op: the route answered 201, reported a decision that had not
+  happened, and **queued a notification telling an officer the document had
+  just been approved**. The check is unconditional now; there are no X → X
+  rows, so it refuses.
+- The supplement computed uncharged tonnage against the **original demand
+  alone**, so calling it twice raised the same supplement twice — ₹10.68 crore
+  charged for one 119,000 t gap. It now subtracts everything already demanded
+  for that quarter, originals and supplements together.
+
 ## D15 · The radar detector is calibrated, and it reads ground the optical one cannot
 **4 Oct 2026 · detection · measured, not claimed**
 
@@ -444,7 +493,7 @@ information — the commonest way a decision gets re-litigated here.
 | Automated change detection: a UAT commitment or an enhancement | SRS | PM | **Now answerable with a number.** D7: separation on real ground is 1.7×–2.4×, measured. Committing it as a UAT criterion means committing to that, and `data/calibrate.py` re-measures it on demand. |
 | Band-edge convention for non-coal minerals (see D5) | before real royalty data | domain + Department | Unchanged, and still ahead of any real royalty figure. |
 | §16.4 evidence position on turnover and prior experience | **pre-award, blocking** | finance / BD | Unchanged. The only item here that blocks the bid rather than the build. |
-| Who approves a filed document, and on what evidence | SRS | Department | **New (D11).** Upload writes `status = 'pending_approval'` and there is no route that moves it. The states exist in `db/01_schema.sql`; the workflow and the authority to run it do not. |
-| Supplementary demands for production filed after a quarter closes | SRS | Department + finance | **New (D12).** A raised demand cannot be re-raised, so a late return's tonnes go uncharged. The platform reports the gap; who may raise a supplementary demand, and on what authority, is not an engineering question. |
+| ~~Who approves a filed document~~ | — | — | **Closed by D16.** The mechanism is built and the roles are a table; which officers hold them is the Department's register, which is where it belonged. |
+| Supplementary demands: WHEN to raise one | SRS | Department + finance | **Narrowed by D16.** The platform can now raise one and charges it at the original's own rate. What remains open is the policy — a supplementary demand restarts a clock and may need a hearing — not the capability. |
 | Shapefile export, and which SMS/email gateway the department will issue credentials for | SRS | Department IT | **New (D13).** Both are supplier questions, not engineering ones: `MINEWATCH_NOTIFY` takes an smtp:// or webhook:// URL today, and shapefile is one dependency and a day whenever a department requires it. |
 | Named owner of the model licence register | SRS | AI/ML + compliance | **May be moot.** D8 decided against an AI/ML service, so there is no model to license. Revisit only if that decision is reversed. |

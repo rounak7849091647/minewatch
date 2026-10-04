@@ -114,6 +114,14 @@ jobs:
         # quarter, making its royalty demand wrong with nothing to show.
         run: python data/check_returns.py
 
+      - name: Approval and despatch rules agree everywhere they live
+        # Three copies exist by necessity -- the trigger, the preview's Python
+        # and the despatch validator -- so they are compared. The assertion
+        # that matters most is the ABSENCE of an approved -> approved row:
+        # without it a second click reports a decision that did not happen and
+        # notifies somebody about it.
+        run: python data/check_approvals.py
+
       - name: Notifications know what they cannot send
         # The distinction this exists for: 'unsendable' (nothing configured,
         # normal for a prototype) is not 'failed' (something was tried and
@@ -342,6 +350,13 @@ jobs:
         # records who was told what. Applied last, after the tables whose
         # events it carries messages about.
         run: psql -h localhost -U coal -d minewatch -v ON_ERROR_STOP=1 -q -f db/08_notifications.sql
+
+      - name: Load approvals, despatch and supplementary demands
+        # Three loops closed: a document can be decided, a consignment filed,
+        # and a quarter's late tonnage charged. The last one replaces a UNIQUE
+        # constraint with a PARTIAL unique index, so it has to run against a
+        # seeded table rather than an empty one.
+        run: psql -h localhost -U coal -d minewatch -v ON_ERROR_STOP=1 -q -f db/09_approvals.sql
 
       - name: Royalty agrees between Python and SQL
         # Every seeded demand, recomputed with api/royalty.py and compared to

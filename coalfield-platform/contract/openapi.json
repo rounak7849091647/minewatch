@@ -1504,6 +1504,23 @@
     "summary": "Volumetrics"
    }
   },
+  "/api/v1/despatch": {
+   "post": {
+    "description": "A consignment leaving a mine.\n\nDespatch is what v_despatch_reconciliation measures production against:\nclosing stock should equal opening stock plus production minus despatch,\nand the gap is the finding. Until now the production half could be filed\nand this half could not, so the reconciliation ran over figures only the\nseed could supply.",
+    "operationId": "despatch_file_api_v1_despatch_post",
+    "responses": {
+     "201": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     }
+    },
+    "summary": "Despatch File"
+   }
+  },
   "/api/v1/detector/calibration": {
    "get": {
     "description": "How well each detector separates mining from everything else.\n\nThe measurement lives in data/calibration*.json because it is produced by\nrunning real scenes, not by querying the database. Served so the figure\nthat qualifies every satellite finding is reachable from the same place\nthe findings are.\n\nBOTH SENSORS, BECAUSE THEY DISAGREE ABOUT WHICH GROUND IS READABLE, and\nthat disagreement is the useful part. Optical cannot interpret Ib Valley\n-- nothing on its mapped workings changed across the window -- and radar\nseparates there at 5.2x. Neither can interpret Ramagundam, because the\nirrigated Godavari valley saturates both controls. Reporting a single\nheadline figure would hide which of those is which.",
@@ -2481,6 +2498,44 @@
     "summary": "Document Detail"
    }
   },
+  "/api/v1/documents/{document_id}/decision": {
+   "post": {
+    "description": "Approve, reject or return a filed document.\n\nTHE MECHANISM IS HERE AND THE APPOINTMENT IS NOT. Which roles may decide\nis a row in documents.approver_role, and which officers hold those roles\nis the Department's register -- so neither is a constant in this file and\nneither needs a release to change. DECISIONS.md D11 left this open on the\ngrounds that who approves is not an engineering question; the role existed\nin governance.app_role from the first schema, so the mechanism always was.\n\nTHE TRANSITION IS CHECKED BY THE DATABASE, not here. documents.\nreview_transition holds the legal moves and the trigger writes the review\nrow and the audit entry, so psql is held to the same rules as this\nhandler. Approved and rejected are terminal on purpose: changing a\ndecision means filing a new version, which leaves both on the record.",
+    "operationId": "document_decision_api_v1_documents__document_id__decision_post",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "document_id",
+      "required": true,
+      "schema": {
+       "title": "Document Id",
+       "type": "integer"
+      }
+     }
+    ],
+    "responses": {
+     "201": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Document Decision"
+   }
+  },
   "/api/v1/documents/{document_id}/file": {
    "get": {
     "operationId": "document_file_api_v1_documents__document_id__file_get",
@@ -2516,6 +2571,44 @@
      }
     },
     "summary": "Document File"
+   }
+  },
+  "/api/v1/documents/{document_id}/reviews": {
+   "get": {
+    "description": "How a document reached the status it holds.",
+    "operationId": "document_reviews_api_v1_documents__document_id__reviews_get",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "document_id",
+      "required": true,
+      "schema": {
+       "title": "Document Id",
+       "type": "integer"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Document Reviews"
    }
   },
   "/api/v1/enforcement/audit": {
@@ -10596,6 +10689,23 @@
      }
     },
     "summary": "Revenue Generate Demands"
+   }
+  },
+  "/api/v1/revenue/demands/supplement": {
+   "post": {
+    "description": "Charge the tonnage that arrived after a quarter was demanded.\n\nWHAT THIS CLOSES. /revenue/demands/generate has reported `understated`\nquarters since it was written -- production filed after the demand was\nraised, which revenue.royalty_demand's UNIQUE constraint made impossible\nto charge. Reporting a revenue leak is better than hiding one and worse\nthan fixing it. On the seeded register one mine showed 119,000 tonnes\nfiled after its demand and never charged.\n\nTHE ARITHMETIC IS THE SAME ONE, on the difference. The supplement is\ncomputed from revenue.v_demand_basis exactly as the original was, then\nscaled to the uncharged tonnage -- so a supplement cannot be charged at a\nrate the original was not, and DECISIONS.md D5 does not happen again in a\nfourth place.\n\nIT DOES NOT DECIDE WHETHER TO RAISE ONE. That is D12 and it is the\nDepartment's: a supplementary demand restarts a clock and may need a\nhearing. This raises the ones it is told to raise, for the mine and\nquarters named, and refuses to invent the list itself.",
+    "operationId": "revenue_supplement_demands_api_v1_revenue_demands_supplement_post",
+    "responses": {
+     "201": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     }
+    },
+    "summary": "Revenue Supplement Demands"
    }
   },
   "/api/v1/revenue/payments": {

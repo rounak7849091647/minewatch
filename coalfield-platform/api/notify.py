@@ -98,6 +98,23 @@ def case_assigned(case_id, to_state, mine_code, note=None, actor=None):
     return subject, body
 
 
+def document_decided(document_id, title, from_status, to_status, actor,
+                     note=None):
+    """What the officer who filed a document is told about its fate."""
+    verb = {"approved": "approved", "rejected": "rejected",
+            "pending_approval": "sent for approval",
+            "draft": "returned to draft"}.get(to_status, to_status)
+    subject = f"MineWatch document {document_id}: {verb}"
+    body = (f"'{title}' (document {document_id}) has been {verb} by {actor}.\n"
+            f"It was {from_status.replace('_', ' ')}.\n")
+    if note:
+        body += f"\nNote: {note}\n"
+    if to_status == "rejected":
+        body += ("\nA rejected document is not edited. File a corrected "
+                 "version; both stay on the record.\n")
+    return subject, body
+
+
 def demand_due(mine_code, period_start, total_due, due_date, outstanding):
     subject = (f"MineWatch: royalty demand for {mine_code}, quarter beginning "
                f"{period_start}")

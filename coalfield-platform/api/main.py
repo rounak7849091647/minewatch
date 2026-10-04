@@ -20,7 +20,7 @@ import os
 import sys
 import tempfile
 from contextlib import contextmanager
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Optional
 
 import psycopg
@@ -3560,13 +3560,21 @@ async def revenue_generate_demands(request: Request):
             # decision, not a handler; until there is one this at least
             # refuses to be quiet about it.
             cur.execute("""
-                SELECT d.period_start, d.quantity_t AS demanded_t,
+                SELECT d.period_start,
+                       d.quantity_t + COALESCE(sup.already_t, 0) AS demanded_t,
                        b.quantity_t AS filed_t,
-                       ROUND(b.quantity_t - d.quantity_t, 2) AS uncharged_t
+                       ROUND(b.quantity_t - d.quantity_t
+                             - COALESCE(sup.already_t, 0), 2) AS uncharged_t
                 FROM revenue.royalty_demand d
                 JOIN revenue.v_demand_basis b
                   ON b.mine_id = d.mine_id AND b.period_start = d.period_start
-                WHERE d.mine_id = %s AND b.quantity_t > d.quantity_t
+                LEFT JOIN (SELECT supplements_id, SUM(quantity_t) AS already_t
+                             FROM revenue.royalty_demand
+                            WHERE supplements_id IS NOT NULL
+                            GROUP BY supplements_id) sup
+                       ON sup.supplements_id = d.id
+                WHERE d.mine_id = %s AND d.supplements_id IS NULL
+                  AND b.quantity_t > d.quantity_t + COALESCE(sup.already_t, 0)
                 ORDER BY d.period_start
             """, (mine["id"],))
             understated = cur.fetchall()
@@ -3602,6 +3610,328 @@ async def revenue_generate_demands(request: Request):
             "already_raised": sorted(str(p) for p in already),
             "understated": understated,
             "notified": notified,
+            "actor_is_unverified": not identity.ENABLED}
+
+
+def _actor_role(cur, actor):
+    """
+    The acting officer's role, from governance.app_user.
+
+    FROM THE REGISTER, NOT FROM THE TOKEN. The realm issues jurisdiction
+    claims -- mw_scope, mw_districts, mw_sensitive -- and deliberately not a
+    role, because a role is an appointment the Department makes and revokes in
+    its own records. Reading it here means an officer removed from the
+    register loses the authority at the next request rather than at the next
+    token refresh.
+    """
+    cur.execute("""
+        SELECT r.name FROM governance.app_user u
+        JOIN governance.app_role r ON r.id = u.role_id
+        WHERE u.username = %s AND u.is_active
+    """, (actor,))
+    row = cur.fetchone()
+    return row["name"] if row else None
+
+
+@app.post("/api/v1/documents/{document_id}/decision", status_code=201)
+async def document_decision(document_id: int, request: Request):
+    """
+    Approve, reject or return a filed document.
+
+    THE MECHANISM IS HERE AND THE APPOINTMENT IS NOT. Which roles may decide
+    is a row in documents.approver_role, and which officers hold those roles
+    is the Department's register -- so neither is a constant in this file and
+    neither needs a release to change. DECISIONS.md D11 left this open on the
+    grounds that who approves is not an engineering question; the role existed
+    in governance.app_role from the first schema, so the mechanism always was.
+
+    THE TRANSITION IS CHECKED BY THE DATABASE, not here. documents.
+    review_transition holds the legal moves and the trigger writes the review
+    row and the audit entry, so psql is held to the same rules as this
+    handler. Approved and rejected are terminal on purpose: changing a
+    decision means filing a new version, which leaves both on the record.
+    """
+    actor = _actor()
+    body = await request.json()
+    to_status = str((body or {}).get("to_status") or "").strip()
+    note = ((body or {}).get("note") or "").strip() or None
+    if not to_status:
+        raise HTTPException(400, "to_status is required")
+    if to_status == "rejected" and not note:
+        raise HTTPException(
+            400, "a note is required to reject a document; the officer who "
+                 "filed it has to be told what was wrong with it")
+
+    with db() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT set_config('minewatch.actor', %s, false)",
+                        (actor,))
+            role = _actor_role(cur, actor)
+            cur.execute("SELECT role FROM documents.approver_role")
+            allowed = {r["role"] for r in cur.fetchall()}
+            if role not in allowed:
+                raise HTTPException(
+                    403, f"{actor} is {role or 'not in the register'}, and "
+                         f"deciding a document needs one of "
+                         f"{', '.join(sorted(allowed))}")
+            cur.execute("SELECT set_config('minewatch.actor_role', %s, false),"
+                        "       set_config('minewatch.review_note', %s, false)",
+                        (role, note or ""))
+
+            cur.execute("SELECT id, status, title, version, mine_id "
+                        "FROM documents.document WHERE id = %s", (document_id,))
+            doc = cur.fetchone()
+            if doc is None:
+                raise HTTPException(
+                    404, f"no document {document_id} in your districts")
+            # Said here as well as in the trigger, because the trigger's
+            # wording is about transitions and this one is about the request:
+            # an officer who clicks approve twice should be told the document
+            # is already approved, not that it cannot go there.
+            if doc["status"] == to_status:
+                raise HTTPException(
+                    409, f"document {document_id} is already "
+                         f"{to_status.replace('_', ' ')}")
+            try:
+                cur.execute("UPDATE documents.document SET status = %s "
+                            "WHERE id = %s RETURNING *", (to_status, document_id))
+            except psycopg.errors.RaiseException as e:
+                raise HTTPException(400, str(e).split("\n")[0])
+            except psycopg.errors.CheckViolation:
+                raise HTTPException(
+                    400, f"{to_status!r} is not a status a document may hold")
+            except psycopg.errors.InsufficientPrivilege:
+                raise HTTPException(
+                    403, f"document {document_id} is outside your districts")
+            row = cur.fetchone()
+
+            subj, text = notify.document_decided(
+                document_id, doc["title"], doc["status"], to_status, actor, note)
+            notified = _queue(cur, entity="documents.document",
+                              entity_id=document_id, mine_id=doc["mine_id"],
+                              subject=subj, body=text, actor=actor)
+        conn.commit()
+
+    row["decided_by"] = actor
+    row["decided_as"] = role
+    row["from_status"] = doc["status"]
+    row["notified"] = notified
+    row["actor_is_unverified"] = not identity.ENABLED
+    return row
+
+
+@app.get("/api/v1/documents/{document_id}/reviews")
+def document_reviews(document_id: int):
+    """How a document reached the status it holds."""
+    return {"document_id": document_id, "reviews": fetch("""
+        SELECT id, from_status, to_status, actor, actor_role, note, decided_at
+        FROM documents.document_review
+        WHERE document_id = %s ORDER BY id
+    """, (document_id,))}
+
+
+@app.post("/api/v1/despatch", status_code=201)
+async def despatch_file(request: Request):
+    """
+    A consignment leaving a mine.
+
+    Despatch is what v_despatch_reconciliation measures production against:
+    closing stock should equal opening stock plus production minus despatch,
+    and the gap is the finding. Until now the production half could be filed
+    and this half could not, so the reconciliation ran over figures only the
+    seed could supply.
+    """
+    actor = _actor()
+    body = await request.json()
+    rows = body if isinstance(body, list) else [body]
+    if not rows or not all(isinstance(r, dict) for r in rows):
+        raise HTTPException(400, "send a despatch object, or a list of them")
+    if len(rows) > rtn.MAX_ROWS:
+        raise HTTPException(400, f"more than {rtn.MAX_ROWS} consignments in "
+                                 f"one request; split it")
+
+    filed = []
+    with db() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT set_config('minewatch.actor', %s, false)",
+                        (actor,))
+            for raw in rows:
+                try:
+                    d = rtn.validate_despatch(raw)
+                except rtn.ReturnError as e:
+                    raise HTTPException(400, str(e))
+                mine = _mine_or_404(cur, d["mine_code"])
+                try:
+                    cur.execute("""
+                        INSERT INTO operations.despatch
+                            (mine_id, despatch_date, quantity_t, grade_id,
+                             mode, destination, consumer_type, permit_no)
+                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s) RETURNING *
+                    """, (mine["id"], d["despatch_date"], d["quantity_t"],
+                          d["grade_id"], d["mode"], d["destination"],
+                          d["consumer_type"], d["permit_no"]))
+                except psycopg.errors.ForeignKeyViolation:
+                    raise HTTPException(
+                        400, f"grade_id {d['grade_id']} is not a grade band "
+                             f"this platform holds")
+                except psycopg.errors.InsufficientPrivilege:
+                    raise HTTPException(
+                        403, f"{d['mine_code']} is outside your districts")
+                out = cur.fetchone()
+                out["mine_code"] = mine["mine_code"]
+                filed.append(out)
+
+            cur.execute("""
+                INSERT INTO governance.audit_log
+                       (actor, action, entity, entity_id, after_value)
+                VALUES (%s, 'despatch.file', 'operations.despatch', %s,
+                        %s::jsonb)
+            """, (actor, ",".join(str(f["id"]) for f in filed),
+                  json.dumps({"consignments": len(filed),
+                              "tonnes": str(sum(f["quantity_t"] for f in filed)),
+                              "mines": sorted({f["mine_code"] for f in filed})})))
+        conn.commit()
+    return {"filed": len(filed), "despatches": filed,
+            "actor_is_unverified": not identity.ENABLED}
+
+
+@app.post("/api/v1/revenue/demands/supplement", status_code=201)
+async def revenue_supplement_demands(request: Request):
+    """
+    Charge the tonnage that arrived after a quarter was demanded.
+
+    WHAT THIS CLOSES. /revenue/demands/generate has reported `understated`
+    quarters since it was written -- production filed after the demand was
+    raised, which revenue.royalty_demand's UNIQUE constraint made impossible
+    to charge. Reporting a revenue leak is better than hiding one and worse
+    than fixing it. On the seeded register one mine showed 119,000 tonnes
+    filed after its demand and never charged.
+
+    THE ARITHMETIC IS THE SAME ONE, on the difference. The supplement is
+    computed from revenue.v_demand_basis exactly as the original was, then
+    scaled to the uncharged tonnage -- so a supplement cannot be charged at a
+    rate the original was not, and DECISIONS.md D5 does not happen again in a
+    fourth place.
+
+    IT DOES NOT DECIDE WHETHER TO RAISE ONE. That is D12 and it is the
+    Department's: a supplementary demand restarts a clock and may need a
+    hearing. This raises the ones it is told to raise, for the mine and
+    quarters named, and refuses to invent the list itself.
+    """
+    actor = _actor()
+    body = await request.json()
+    mine_code = str((body or {}).get("mine_code") or "").strip()
+    if not mine_code:
+        raise HTTPException(400, "mine_code is required")
+    quarters = (body or {}).get("quarters")
+    if not isinstance(quarters, list) or not quarters:
+        raise HTTPException(
+            400, "quarters is required: a list of quarter start dates to "
+                 "supplement. GET the understated list from "
+                 "/revenue/demands/generate rather than guessing.")
+    try:
+        wanted = [dt.date.fromisoformat(str(q)) for q in quarters]
+    except ValueError as e:
+        raise HTTPException(400, f"quarters must be YYYY-MM-DD dates: {e}")
+
+    raised, skipped = [], []
+    with db() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT set_config('minewatch.actor', %s, false)",
+                        (actor,))
+            mine = _mine_or_404(cur, mine_code)
+            for q in wanted:
+                # ALREADY-SUPPLEMENTED TONNAGE IS SUBTRACTED. Comparing the
+                # filed quantity against the ORIGINAL demand alone made this
+                # route raise the same supplement every time it was called:
+                # the first run charged 119,000 t, the second charged the same
+                # 119,000 t again, and an operator would have been billed
+                # twice for one quarter's production. What is uncharged is
+                # what has been filed minus everything demanded for that
+                # quarter, original and supplements together.
+                cur.execute("""
+                    SELECT d.id, d.quantity_t AS demanded_t,
+                           b.quantity_t AS filed_t,
+                           COALESCE(sup.already_t, 0) AS supplemented_t,
+                           b.quantity_t - d.quantity_t
+                                        - COALESCE(sup.already_t, 0)
+                                                     AS uncharged_t,
+                           b.grade_id, b.basic_price, b.royalty_pct,
+                           b.period_end, b.due_date,
+                           b.royalty_amount, b.dmf_amount, b.nmet_amount,
+                           b.cess_amount, b.total_due
+                    FROM revenue.royalty_demand d
+                    JOIN revenue.v_demand_basis b
+                      ON b.mine_id = d.mine_id
+                     AND b.period_start = d.period_start
+                    LEFT JOIN (SELECT supplements_id,
+                                      SUM(quantity_t) AS already_t
+                                 FROM revenue.royalty_demand
+                                WHERE supplements_id IS NOT NULL
+                                GROUP BY supplements_id) sup
+                           ON sup.supplements_id = d.id
+                    WHERE d.mine_id = %s AND d.period_start = %s
+                      AND d.supplements_id IS NULL
+                """, (mine["id"], q))
+                base = cur.fetchone()
+                if base is None:
+                    skipped.append({"period_start": str(q),
+                                    "why": "no original demand for that quarter"})
+                    continue
+                if base["uncharged_t"] <= 0:
+                    skipped.append({"period_start": str(q),
+                                    "why": "nothing is uncharged for that "
+                                           "quarter"})
+                    continue
+                # Scale the basis by the share of the quarter's tonnage that
+                # was never charged. Recomputing from scratch would double
+                # count; charging a flat rate would use arithmetic the
+                # original did not.
+                share = (Decimal(str(base["uncharged_t"]))
+                         / Decimal(str(base["filed_t"])))
+
+                def part(key):
+                    return (Decimal(str(base[key])) * share).quantize(
+                        Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+                cur.execute("""
+                    INSERT INTO revenue.royalty_demand
+                        (mine_id, period_start, period_end, quantity_t,
+                         grade_id, basic_price, royalty_pct, royalty_amount,
+                         dmf_amount, nmet_amount, cess_amount, total_due,
+                         due_date, supplements_id)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                            %s, %s)
+                    RETURNING *
+                """, (mine["id"], q, base["period_end"],
+                      round(base["uncharged_t"], 2), base["grade_id"],
+                      base["basic_price"], base["royalty_pct"],
+                      part("royalty_amount"), part("dmf_amount"),
+                      part("nmet_amount"), part("cess_amount"),
+                      part("total_due"), base["due_date"], base["id"]))
+                row = cur.fetchone()
+                row["supplements"] = base["id"]
+                row["uncharged_t"] = round(base["uncharged_t"], 2)
+                raised.append(row)
+
+            if raised:
+                cur.execute("""
+                    INSERT INTO governance.audit_log
+                           (actor, action, entity, entity_id, after_value)
+                    VALUES (%s, 'revenue.demand.supplement',
+                            'revenue.royalty_demand', %s, %s::jsonb)
+                """, (actor, ",".join(str(d["id"]) for d in raised),
+                      json.dumps({
+                          "mine_code": mine["mine_code"],
+                          "quarters": [str(d["period_start"]) for d in raised],
+                          "uncharged_t": str(sum(d["uncharged_t"]
+                                                 for d in raised)),
+                          "total_due": str(sum(d["total_due"]
+                                               for d in raised))})))
+        conn.commit()
+
+    return {"mine_code": mine["mine_code"], "raised": len(raised),
+            "demands": raised, "skipped": skipped,
             "actor_is_unverified": not identity.ENABLED}
 
 
