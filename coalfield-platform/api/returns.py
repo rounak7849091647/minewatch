@@ -248,3 +248,62 @@ def _rows(fields, source):
     if not out:
         raise ReturnError("the file has a heading row and no returns")
     return out
+
+
+# ---------------------------------------------------------------- despatch
+# The CHECK constraints in db/01_schema.sql, restated here so a consignment is
+# refused with a sentence rather than with "new row for relation violates
+# check constraint operations_despatch_mode_check".
+DESPATCH_MODES = ("Rail", "Road", "MGR", "Conveyor", "Ropeway")
+CONSUMER_TYPES = ("Power", "Cement", "Sponge Iron", "Washery", "Trader",
+                  "Captive")
+
+
+def validate_despatch(body, today=None):
+    """One consignment leaving a mine."""
+    today = today or dt.date.today()
+    mine_code = str((body or {}).get("mine_code") or "").strip()
+    if not mine_code:
+        raise ReturnError("mine_code is required")
+
+    when = _date(body.get("despatch_date"), "despatch_date") \
+        if body.get("despatch_date") else today
+    if when > today:
+        raise ReturnError(f"despatch_date {when} is in the future")
+
+    qty = _number(body.get("quantity_t"), "quantity_t", required=True)
+    if qty <= 0:
+        raise ReturnError("quantity_t must be more than zero; a consignment "
+                          "of nothing did not leave the mine")
+
+    mode = str(body.get("mode") or "").strip()
+    if mode not in DESPATCH_MODES:
+        raise ReturnError(f"mode {mode or '(missing)'!r} is not one this "
+                          f"platform records; use one of "
+                          f"{', '.join(DESPATCH_MODES)}")
+
+    consumer = (body.get("consumer_type") or "").strip() or None
+    if consumer is not None and consumer not in CONSUMER_TYPES:
+        raise ReturnError(f"consumer_type {consumer!r} is not one this "
+                          f"platform records; use one of "
+                          f"{', '.join(CONSUMER_TYPES)}")
+
+    grade_id = body.get("grade_id")
+    if grade_id is not None and str(grade_id).strip() != "":
+        try:
+            grade_id = int(grade_id)
+        except (TypeError, ValueError):
+            raise ReturnError("grade_id must be a number")
+    else:
+        grade_id = None
+
+    def _text(key, limit):
+        v = (body.get(key) or "").strip() or None
+        if v and len(v) > limit:
+            raise ReturnError(f"{key} is implausibly long")
+        return v
+
+    return {"mine_code": mine_code, "despatch_date": when, "quantity_t": qty,
+            "mode": mode, "consumer_type": consumer, "grade_id": grade_id,
+            "destination": _text("destination", 200),
+            "permit_no": _text("permit_no", 64)}

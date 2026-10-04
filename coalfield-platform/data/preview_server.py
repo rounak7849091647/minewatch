@@ -3667,6 +3667,112 @@ class FilingApi:
                 "already_raised": sorted(str(p) for p in already),
                 "understated": understated}, 201
 
+    APPROVER_ROLES = ("approver", "area_officer", "executive", "administrator")
+    REVIEW_TRANSITIONS = {
+        ("draft", "pending_approval"), ("draft", "rejected"),
+        ("pending_approval", "approved"), ("pending_approval", "rejected"),
+        ("pending_approval", "draft"),
+    }
+
+    def file_despatch(self, body, actor="preview"):
+        rows = body if isinstance(body, list) else [body]
+        if not rows or not all(isinstance(r, dict) for r in rows):
+            return {"detail": "send a despatch object, or a list of them"}, 400
+        staged = []
+        for raw in rows:
+            try:
+                d = rtn.validate_despatch(raw)
+            except rtn.ReturnError as e:
+                return {"detail": str(e)}, 400
+            mine = self._mine(d["mine_code"])
+            if mine is None:
+                return {"detail": f"no mine {d['mine_code']!r}"}, 404
+            staged.append((d, mine))
+        store = getattr(self.M, "despatches", None)
+        if store is None:
+            store = self.M.despatches = []
+        next_id = 1 + max([x["id"] for x in store] or [0])
+        filed = []
+        for n, (d, mine) in enumerate(staged):
+            rec = {"id": next_id + n, "mine_id": mine["id"],
+                   "mine_code": mine["mine_code"], **d}
+            rec.pop("mine_code", None)
+            rec["mine_code"] = mine["mine_code"]
+            store.append(rec)
+            filed.append(rec)
+        self._persist("despatch", filed)
+        return {"filed": len(filed), "despatches": filed}, 201
+
+    def supplement_demands(self, body, actor="preview"):
+        mine_code = str((body or {}).get("mine_code") or "").strip()
+        if not mine_code:
+            return {"detail": "mine_code is required"}, 400
+        mine = self._mine(mine_code)
+        if mine is None:
+            return {"detail": f"no mine {mine_code!r}"}, 404
+        quarters = (body or {}).get("quarters")
+        if not isinstance(quarters, list) or not quarters:
+            return {"detail": "quarters is required: a list of quarter start "
+                              "dates to supplement. GET the understated list "
+                              "from /revenue/demands/generate rather than "
+                              "guessing."}, 400
+        try:
+            wanted = [date.fromisoformat(str(q)) for q in quarters]
+        except ValueError as e:
+            return {"detail": f"quarters must be YYYY-MM-DD dates: {e}"}, 400
+
+        raised, skipped = [], []
+        for q in wanted:
+            original = next((d for d in self.M.demands
+                             if d["mine_id"] == mine["id"]
+                             and d["period_start"] == q
+                             and not d.get("supplements_id")), None)
+            if original is None:
+                skipped.append({"period_start": str(q),
+                                "why": "no original demand for that quarter"})
+                continue
+            filed_t = sum(float(p["rom_tonne"]) for p in self.M.production
+                          if p["mine_id"] == mine["id"]
+                          and royalty_rule.quarter_bounds(p["period_start"])[0] == q)
+            # Everything already demanded for the quarter, original and
+            # supplements together -- see the note on the SQL backend's query.
+            already = float(original["quantity_t"]) + sum(
+                float(d["quantity_t"]) for d in self.M.demands
+                if d.get("supplements_id") == original["id"])
+            uncharged = round(filed_t - already, 2)
+            if uncharged <= 0:
+                skipped.append({"period_start": str(q),
+                                "why": "nothing is uncharged for that quarter"})
+                continue
+            share = uncharged / filed_t
+            d = {"id": 1 + max([x["id"] for x in self.M.demands] or [0]),
+                 "mine_id": mine["id"], "period_start": q,
+                 "period_end": original["period_end"],
+                 "quantity_t": uncharged, "grade_id": original["grade_id"],
+                 "basic_price": original["basic_price"],
+                 "royalty_pct": original["royalty_pct"],
+                 "due_date": original["due_date"],
+                 "supplements_id": original["id"],
+                 "supplements": original["id"], "uncharged_t": uncharged}
+            # Scaled from the quarter's basis, not recomputed, so a supplement
+            # cannot be charged at a rate the original was not.
+            basis = royalty_rule.demand(
+                quantity_t=filed_t, basic_price=original["basic_price"],
+                royalty_basis=self.M.minerals[mine["mineral_id"]]["royalty_basis"],
+                royalty_pct=self.M.minerals[mine["mineral_id"]]["royalty_pct"],
+                royalty_rate=self.M.minerals[mine["mineral_id"]]["royalty_rate"],
+                dmf_pct=self.M.minerals[mine["mineral_id"]]["dmf_pct"],
+                nmet_pct=self.M.minerals[mine["mineral_id"]]["nmet_pct"],
+                cess_per_unit=self.M.minerals[mine["mineral_id"]]["cess_per_unit"])
+            for k in ("royalty_amount", "dmf_amount", "nmet_amount",
+                      "cess_amount", "total_due"):
+                d[k] = round(float(basis[k]) * share, 2)
+            self.M.demands.append(d)
+            raised.append(d)
+        self._persist("demands", raised)
+        return {"mine_code": mine_code, "raised": len(raised),
+                "demands": raised, "skipped": skipped}, 201
+
     def list_demands(self, q):
         """The counterpart of GET /revenue/demands; see the note on the route."""
         M = self.M
@@ -3764,6 +3870,7 @@ class StorageApi:
         # the server startable without a store.
         self._store = None
         self._store_error = None
+        self._reviews = []
         try:
             self._store = objectstore.from_env()
         except objectstore.ObjectStoreError as e:
@@ -3893,6 +4000,54 @@ class StorageApi:
         tmp = self.UPLOADS.with_suffix(".tmp")
         tmp.write_text(json.dumps(held, indent=1), encoding="utf-8")
         os.replace(tmp, self.UPLOADS)
+
+    def decide(self, doc_id, body, actor="preview"):
+        """
+        The counterpart of POST /documents/{id}/decision.
+
+        The transitions and the approver roles come from FilingApi, which
+        mirrors documents.review_transition and documents.approver_role; this
+        server has no identity, so the role is taken from the request and
+        marked as a claim exactly as the case actor is.
+        """
+        doc = self.M.docs_by_id.get(doc_id)
+        if doc is None:
+            return {"detail": f"no document {doc_id}"}, 404
+        to_status = str((body or {}).get("to_status") or "").strip()
+        note = ((body or {}).get("note") or "").strip() or None
+        if not to_status:
+            return {"detail": "to_status is required"}, 400
+        if to_status == "rejected" and not note:
+            return {"detail": "a note is required to reject a document; the "
+                              "officer who filed it has to be told what was "
+                              "wrong with it"}, 400
+        role = (body or {}).get("actor_role") or "executive"
+        if role not in FilingApi.APPROVER_ROLES:
+            return {"detail": f"{actor} is {role}, and deciding a document "
+                              f"needs one of "
+                              f"{', '.join(sorted(FilingApi.APPROVER_ROLES))}"}, 403
+        if doc.get("status") == to_status:
+            return {"detail": f"document {doc_id} is already "
+                              f"{to_status.replace('_', ' ')}"}, 409
+        if (doc.get("status"), to_status) not in FilingApi.REVIEW_TRANSITIONS:
+            return {"detail": f"a document that is {doc.get('status')} cannot "
+                              f"go to {to_status}"}, 400
+
+        from_status = doc["status"]
+        doc["status"] = to_status
+        review = {"id": len(self._reviews) + 1, "document_id": doc_id,
+                  "from_status": from_status, "to_status": to_status,
+                  "actor": actor, "actor_role": role, "note": note,
+                  "decided_at": datetime.now().isoformat(timespec="seconds")}
+        self._reviews.append(review)
+        return {**doc, "decided_by": actor, "decided_as": role,
+                "from_status": from_status,
+                "actor_is_unverified": True}, 201
+
+    def reviews(self, doc_id):
+        return {"document_id": doc_id,
+                "reviews": [r for r in self._reviews
+                            if r["document_id"] == doc_id]}
 
     def document_file(self, doc_id):
         d = self.M.docs_by_id.get(doc_id)
@@ -4352,6 +4507,10 @@ class Handler(BaseHTTPRequestHandler):
         m = re.fullmatch(rf"{B}/documents/(\d+)", p)
         if m:
             return A.doc_detail(int(m.group(1)))
+        m = re.fullmatch(rf"{B}/documents/(\d+)/reviews", p)
+        if m:
+            return self._send(Handler.storage.reviews(int(m.group(1))))
+
         m = re.fullmatch(rf"{B}/documents/(\d+)/file", p)
         if m:
             return Handler.storage.document_file(int(m.group(1)))
@@ -4437,6 +4596,14 @@ class Handler(BaseHTTPRequestHandler):
             if p == f"{B}/notifications/dispatch":
                 return self._send(Handler.notify.dispatch(
                     {k: v[0] for k, v in parse_qs(u.query).items()}))
+            m = re.fullmatch(rf"{B}/documents/(\d+)/decision", p)
+            if m:
+                return self._send(*Handler.storage.decide(
+                    int(m.group(1)), body, body.get("actor") or "preview"))
+            if p == f"{B}/despatch":
+                return self._send(*Handler.filing.file_despatch(body))
+            if p == f"{B}/revenue/demands/supplement":
+                return self._send(*Handler.filing.supplement_demands(body))
             if p == f"{B}/production":
                 rows = body if isinstance(body, list) else [body]
                 mode = "form" if len(rows) == 1 else "api"
