@@ -145,6 +145,98 @@ def wiring():
           "a private key in git history is permanent")
 
 
+def database_wiring():
+    """
+    The Postgres half, read out of the overlay rather than from a connection.
+
+    THE CERTIFICATE IS NOT THE POINT; the pg_hba file is. `ssl=on` by itself
+    means the server SUPPORTS TLS and still answers anything that declines
+    it, so a deployment can believe it is encrypted while a misconfigured
+    client reads every lease boundary in clear text. What makes it true is
+    hostssl lines and no host lines.
+    """
+    overlay = (ROOT / "docker-compose.tls.yml").read_text(encoding="utf-8")
+    hba_path = ROOT / "deploy" / "pg_hba_tls.conf"
+
+    check("deploy/pg_hba_tls.conf exists", hba_path.exists(),
+          "without it the image's generated pg_hba.conf accepts plaintext")
+    if hba_path.exists():
+        lines = [l.strip() for l in hba_path.read_text(encoding="utf-8")
+                 .splitlines() if l.strip() and not l.strip().startswith("#")]
+        plaintext = [l for l in lines if l.split()[0] == "host"]
+        check("pg_hba has no plaintext `host` line", not plaintext,
+              "\n".join(plaintext) + "\n`host` accepts an unencrypted TCP "
+              "connection, which is the whole thing this is meant to stop")
+        check("pg_hba has hostssl lines",
+              any(l.split()[0] == "hostssl" for l in lines),
+              "nothing would be accepted at all")
+        socket_only = [l for l in lines if l.split()[0] == "local"]
+        check("the Unix socket is still usable",
+              bool(socket_only),
+              "the image's entrypoint, initdb and pg_isready all use it; "
+              "without a local line the container cannot start")
+
+    check("the overlay turns ssl on and pins a minimum version",
+          "-c ssl=on" in overlay and "ssl_min_protocol_version=TLSv1.2" in overlay,
+          "TLS 1.0 and 1.1 are withdrawn (RFC 8996)")
+    check("the overlay points Postgres at that pg_hba file",
+          "hba_file=" in overlay and "pg_hba_tls.conf" in overlay,
+          "mounting the file is not the same as using it")
+    check("the API's DSN asks for TLS",
+          "sslmode=${PGSSLMODE:-require}" in overlay,
+          "a DSN with no sslmode falls back to `prefer`, which silently "
+          "accepts plaintext when the server offers it")
+    check("the Java service's DSN asks for TLS too",
+          "ssl=true" in overlay and "sslmode=${PGSSLMODE:-require}" in overlay,
+          "the JDBC driver defaults to no TLS at all")
+    check("the certificate covers the database host",
+          "DNS.5 = postgis" in (ROOT / "deploy" / "make-dev-cert.sh")
+          .read_text(encoding="utf-8"),
+          "without `postgis` as a SAN, sslmode=verify-full can never succeed, "
+          "so the connection could only ever encrypt and prove nothing about "
+          "who answered")
+
+
+def live_database(dsn):
+    """
+    Against a running database: is the connection actually encrypted, and is
+    an unencrypted one actually refused?
+
+    The second question is the one worth asking. A successful TLS connection
+    proves TLS works; it says nothing about whether plaintext works beside it.
+    """
+    try:
+        import psycopg
+    except ImportError:
+        check("psycopg is available to probe the database", False,
+              "pip install 'psycopg[binary]'")
+        return
+    try:
+        with psycopg.connect(dsn) as c:
+            row = c.execute("SELECT ssl, version, cipher FROM pg_stat_ssl "
+                            "WHERE pid = pg_backend_pid()").fetchone()
+    except Exception as e:                                  # noqa: BLE001
+        check("the database accepts a TLS connection", False,
+              f"{type(e).__name__}: {str(e).splitlines()[0]}")
+        return
+    check(f"the connection is encrypted ({row[1]}, {row[2]})", bool(row[0]),
+          "pg_stat_ssl reports this backend as unencrypted")
+    check("and not over a withdrawn protocol version",
+          row[1] not in ("TLSv1", "TLSv1.1"), row[1])
+
+    base = dsn.split("?")[0]
+    try:
+        with psycopg.connect(base + "?sslmode=disable"):
+            check("an unencrypted connection is refused", False,
+                  "it was accepted. ssl=on without a TLS-only pg_hba means "
+                  "the server supports TLS and still answers anything that "
+                  "declines it.")
+    except Exception as e:                                  # noqa: BLE001
+        check("an unencrypted connection is refused",
+              "pg_hba" in str(e) or "SSL" in str(e) or "ssl" in str(e),
+              f"refused, but not by pg_hba: {type(e).__name__}: {e}")
+
+
 def live(base):
     print(f"\nMineWatch - what {base} actually negotiates\n")
     host = re.sub(r"^https?://", "", base).split("/")[0]
@@ -227,11 +319,16 @@ def main(argv=None):
                                    "e.g. https://localhost:8443")
     ap.add_argument("--production", action="store_true",
                     help="an untrusted certificate becomes a failure")
+    ap.add_argument("--dsn", help="a database DSN to probe, e.g. "
+                                  "postgresql://u:p@localhost:5432/db")
     args = ap.parse_args(argv)
 
     wiring()
+    database_wiring()
     if args.base:
         live(args.base)
+    if args.dsn:
+        live_database(args.dsn)
 
     print()
     if args.production and WARNINGS:
@@ -243,6 +340,7 @@ def main(argv=None):
         return 1
     print("PASSED - TLS is configured"
           + (f", and {args.base} negotiates it" if args.base else "")
+          + (", and the database refuses plaintext" if args.dsn else "")
           + (f" ({len(WARNINGS)} warning(s))" if WARNINGS else ""))
     return 0
 

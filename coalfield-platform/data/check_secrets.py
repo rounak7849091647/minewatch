@@ -120,6 +120,38 @@ def wiring():
           "Postgres sources it instead, and `set -euo pipefail` is not the "
           "only thing that behaves differently")
 
+    # EVERY DECLARED SECRET MUST BE READ BY SOMETHING. The three
+    # DEMO_*_PASSWORD variables sat in SECRETS above from the day this file
+    # was written with nothing reading them: a deployment could set all three,
+    # watch --production pass, and still have a realm where `exec` signs in as
+    # an Executive. A secret the gate demands and the stack ignores is worse
+    # than one nobody declared, because it buys a false answer.
+    readers = "\n".join(
+        p.read_text(encoding="utf-8")
+        for p in [ROOT / "docker-compose.yml", ROOT / ".env.example"]
+        + sorted((ROOT / "db").glob("*.sh"))
+        + sorted((ROOT / "data").glob("configure_*.py"))
+        if p.exists())
+    unread = [k for k in SECRETS
+              if len(re.findall(rf"\b{re.escape(k)}\b", readers)) < 2]
+    check(f"every declared secret is read by something ({len(SECRETS)})",
+          not unread,
+          "declared in this file and used nowhere that can act on it: "
+          + ", ".join(unread)
+          + "\n(a secret only .env.example mentions is documentation, not wiring)")
+
+    realm = ROOT / "keycloak" / "realm-minewatch.json"
+    check("the realm's demonstration passwords are the documented prototypes",
+          all(f'"value": "{v}"' in realm.read_text(encoding="utf-8")
+              for k, (v, _w) in SECRETS.items() if k.startswith("DEMO_")),
+          "a password in the realm file that is NOT the documented prototype "
+          "is a real credential in git; a production realm is provisioned "
+          "separately and these three accounts do not survive it")
+    check("data/configure_realm.py can change them on a running realm",
+          (ROOT / "data" / "configure_realm.py").exists(),
+          "the realm file keeps working defaults so `docker compose up` still "
+          "works on a laptop; something has to be able to change them")
+
     gitignore = (REPO / ".gitignore").read_text(encoding="utf-8")
     check(".env is gitignored",
           any(l.strip() in (".env", "*.env") for l in gitignore.splitlines()),

@@ -35,7 +35,11 @@ SCHEMA = ROOT / "db" / "01_schema.sql"
 # The enforcement tables arrived with the write side and live in their own
 # file, applied after 04_security.sql. Reading only 01 would report every
 # one of them as a table the API invents.
-SCHEMA_EXTRA = (ROOT / "db" / "05_enforcement.sql",)
+# Every schema file applied after 01, by glob rather than by name. Naming
+# them individually is how governance.notification came to be reported as a
+# table that does not exist the day db/08_notifications.sql added it -- the
+# same failure mode the preview route extractor had, one file along.
+SCHEMA_EXTRA = tuple(sorted((ROOT / "db").glob("0[2-9]_*.sql")))
 
 failures: list[str] = []
 
@@ -54,7 +58,11 @@ def check(name: str, ok: bool, detail: str = "") -> None:
 # --------------------------------------------------------------------------
 def schema_objects(sql: str):
     tables: dict[str, set[str]] = {}
-    for m in re.finditer(r"CREATE TABLE (\w+\.\w+)\s*\((.*?)\n\);", sql, re.S):
+    # `IF NOT EXISTS` is optional and was not matched, so a table
+    # declared with it read as a table that does not exist.
+    for m in re.finditer(
+            r"CREATE TABLE (?:IF NOT EXISTS )?(\w+\.\w+)\s*\((.*?)\n\);",
+            sql, re.S):
         cols = set()
         for line in m.group(2).splitlines():
             line = line.strip()

@@ -56,6 +56,17 @@ EXTRA = [
     "/ogc/stac/collections/change-detection",
     "/ogc/stac/collections/change-detection/items?limit=3",
     "/ogc/stac/search?datetime=2020-01-01/2030-12-31",
+
+    # Routes that exist only on the PostGIS backend, so routes_from_preview()
+    # cannot find them: it reads data/preview_server.py, and the preview has
+    # no enforcement schema to serve. That gap is why four enforcement routes
+    # answered 500 against a real database through two releases while every
+    # check in the ladder stayed green -- the only test of the feature,
+    # data/check_cases.py, exercises the file-backed store. Anything the
+    # preview cannot reach has to be listed here by hand.
+    "/enforcement/cases", "/enforcement/transitions", "/enforcement/audit",
+    "/enforcement/audit/verify", "/enforcement/review-queue",
+    "/storage/status", "/detector/calibration",
 ]
 
 # Endpoints whose answer we can actually assert something about, rather than

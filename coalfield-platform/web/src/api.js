@@ -69,6 +69,33 @@ async function post(path, body) {
   return payload
 }
 
+/**
+ * An upload. Separate again, because the body is multipart and the browser
+ * must set Content-Type itself: naming it here omits the boundary parameter,
+ * and the server then rejects a body it cannot split. Let fetch build it.
+ */
+async function postFile(path, file, fields) {
+  const form = new FormData()
+  Object.entries(fields || {}).forEach(([k, v]) => {
+    if (v !== undefined && v !== null && v !== '') form.append(k, v)
+  })
+  form.append('file', file)
+  const t = token()
+  const res = await fetch(new URL(BASE + path, window.location.origin), {
+    method: 'POST',
+    headers: t ? { Authorization: `Bearer ${t}` } : {},
+    body: form,
+  })
+  let payload = null
+  try { payload = await res.json() } catch { /* a 413 from nginx is HTML */ }
+  if (res.status === 401) throw new Error('401 — your session has expired; sign in again')
+  if (res.status === 413 && !payload) {
+    throw new Error('the file is larger than the gateway will accept')
+  }
+  if (!res.ok) throw new Error((payload && payload.detail) || `${res.status} ${res.statusText}`)
+  return payload
+}
+
 export const api = {
   health:        ()      => get('/health'),
   states:        ()      => get('/ref/states'),
@@ -151,6 +178,30 @@ export const api = {
   caseDetail:   (id) => get(`/enforcement/cases/${encodeURIComponent(id)}`),
   caseTransitions: () => get('/enforcement/transitions'),
   auditVerify:  ()   => get('/enforcement/audit/verify'),
+  exportDatasets: () => get('/export/datasets'),
+  // A download, not a fetch: the browser saves the file and the Authorization
+  // header has to ride on an XHR, so this returns a blob the caller anchors.
+  exportFile: async (dataset, fmt) => {
+    const t = token()
+    const res = await fetch(new URL(`${BASE}/export/${dataset}.${fmt}`,
+                                    window.location.origin),
+      t ? { headers: { Authorization: `Bearer ${t}` } } : undefined)
+    if (!res.ok) {
+      let detail = `${res.status} ${res.statusText}`
+      try { detail = (await res.json()).detail || detail } catch { /* not JSON */ }
+      throw new Error(detail)
+    }
+    return { blob: await res.blob(), filename: `minewatch-${dataset}.${fmt}` }
+  },
+
+  // The write side of the register.
+  uploadDocument: (file, fields) => postFile('/documents', file, fields),
+  fileReturns:    (b) => post('/production', b),
+  bulkReturns:    (file) => postFile('/production/bulk', file),
+  demands:        (p) => get('/revenue/demands', p),
+  generateDemands:(b) => post('/revenue/demands/generate', b),
+  recordPayment:  (b) => post('/revenue/payments', b),
+
   openCase:     (b)  => post('/enforcement/cases', b),
   advanceCase:  (id, b) =>
     post(`/enforcement/cases/${encodeURIComponent(id)}/events`, b),

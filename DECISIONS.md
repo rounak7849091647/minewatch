@@ -6,6 +6,245 @@ joining would otherwise re-litigate it.
 
 ---
 
+## D15 · The radar detector is calibrated, and it reads ground the optical one cannot
+**4 Oct 2026 · detection · measured, not claimed**
+
+`detect_real.py --sar` has existed since the SAR work landed and had **never
+been calibrated**. The platform could run radar change detection and had no
+measured separation for it, so there was no defensible threshold and no way to
+say whether it worked. A capability nobody has measured is not a capability.
+
+`calibrate.py --sar` measures it the same way as optical — same control, same
+mask, same densities, same separation — so the two numbers are comparable.
+Measured over the same three-year window, against real Sentinel-1 RTC:
+
+| | optical (NDVI) | radar (Sentinel-1) |
+|---|---|---|
+| interpretable AOIs | **2 of 4** | **3 of 4** |
+| worst-case separation at the threshold in use | 1.69× | **4.1×** |
+| best worst-case separation | 1.77× at −0.30 | **5.78× at 4.0 dB** |
+| set aside | Ib Valley, Ramagundam | Ramagundam |
+
+**Ib Valley is the interesting one.** Optical sets it aside because nothing on
+its mapped workings changed across the window — 0.0% on-working density, a
+true observation and a useless calibration point. Radar separates there at
+5.2×. The ground was not still; the optical index could not see it.
+
+**Ramagundam is set aside by both**, and that is a real limit rather than a
+gap: the irrigated Godavari valley saturates the control on optical (13.4% of
+non-working ground trips the threshold) and on radar (11.8%). Cropping moves
+NDVI and it moves backscatter. Neither sensor can be interpreted there with
+this control, and the honest answer is to say so rather than to report the
+1.9× separation radar does produce as if it meant something.
+
+**THE SWEEP RUNS OVER ABSOLUTE DECIBELS, AND THAT IS THE DESIGN DECISION.** An
+NDVI drop has one direction: vegetation goes away. Radar backscatter moves
+*both* ways when ground is excavated — a pit floor cut smooth reflects the
+pulse away and gamma-nought falls, the same pit worked in rough benches
+scatters back and it rises. Keeping the optical rule would have scored only
+the darkening half of every excavation and produced a separation that is wrong
+in a direction nobody would question. `check_calibration.py` fills a synthetic
+working with change in both directions and fails if the calibrator counts one.
+
+The two measurements live in separate files and
+`/api/v1/detector/calibration` serves both, because they disagree about which
+ground is readable and **that disagreement is the useful part**. A single
+headline figure would hide which AOI is which.
+
+## D14 · Postgres refuses plaintext, and a declared secret must be read by something
+**3 Oct 2026 · security · found by auditing the checks themselves**
+
+Two posture items, and the second one is the uncomfortable one.
+
+**Postgres is TLS-only under the overlay**, and the part that makes it true is
+`deploy/pg_hba_tls.conf`, not the certificate. `ssl=on` by itself means the
+server *supports* TLS and still answers anything that declines it — so a
+deployment can believe it is encrypted while a misconfigured client reads
+every lease boundary in clear text. `hostssl` lines and no `host` lines means
+a plaintext connection is refused at the handshake, and `check_tls.py --dsn`
+asserts both halves: TLS 1.3 negotiated, and `sslmode=disable` refused **by
+pg_hba** rather than by something else. Verified: both the Python and Java
+services connect over TLSv1.3 with AES-256-GCM.
+
+`sslmode=require`, not `verify-full`, because the development certificate is
+self-signed and shipping a root CA nobody checks would be worse than naming
+the level in use. `PGSSLMODE` raises it and nothing else changes.
+
+**The three demo passwords were worse than they looked.** `check_secrets.py`
+has listed `DEMO_FIELD_OFFICER_PASSWORD` and its two siblings as secrets since
+it was written, and **nothing read them**. A deployment could set all three,
+watch `--production` pass, and still have a realm where `exec` signs in as an
+Executive. A secret the gate demands and the stack ignores is worse than one
+nobody declared, because it buys a false answer.
+
+`data/configure_realm.py` now sets them on a running realm, or switches the
+accounts off entirely with `--disable-demo` — which is the right call for a
+real deployment, since the three accounts exist to demonstrate jurisdiction
+scoping and a department's officers come from their own directory.
+`--verify-changed` then asserts the prototype passwords are refused, which is
+a stronger statement than any search of the file's contents because it is made
+against the running realm.
+
+**The literals stay in the realm file**, because `docker compose up` with no
+`.env` is the path START-HERE.md promises and a realm whose accounts cannot log
+in until somebody runs a second script is not that path.
+
+**The general check is the real outcome:** every secret in `SECRETS` must now
+appear somewhere that can act on it — compose, a `db/*.sh`, or a
+`data/configure_*.py` — not only in `.env.example`, which is documentation
+rather than wiring. That check was watched failing on the three variables
+before it was wired, and it is the one that would have caught this on the day
+it was introduced.
+
+## D13 · Exports and notifications carry no vendor, and say what they cannot do
+**3 Oct 2026 · architecture**
+
+Two gaps closed the same way, because the same trap sits in both: the obvious
+implementation is an SDK, and an SDK is a supplier chosen in code that cannot
+be changed without a release.
+
+**Exports.** GeoPackage, KML, CSV and Excel over eleven datasets. Nothing was
+installed: a GeoPackage *is* a SQLite database with four metadata tables and a
+documented BLOB, so OGC GeoPackage 1.3 is stdlib `sqlite3` rather than 300 MB
+of GDAL wheels. The KML is written in the dialect `data/kml.py` already reads,
+and `data/check_exports.py` reads every format back **with something that did
+not write it** — the GeoPackage with `sqlite3` against the OGC spec, the KML
+with the importer this platform uses for real PARIVESH boundaries.
+
+**Shapefile is not offered, and `/export/datasets` says so in a sentence.** It
+is still what most Indian government GIS exchanges use, so this is a real gap:
+a binary writer plus a DBF sidecar with a 10-character field-name limit and no
+null support. GeoPackage is what OGC published to replace it. An evaluator who
+discovers a missing format themselves reads it as a platform that does not
+know; one that is told reads it as a scope decision.
+
+**Notifications.** `MINEWATCH_NOTIFY` selects `smtp://`, `webhook://` or
+nothing, the same shape as the object-store decision and for the same reason.
+The webhook backend posts JSON and reads a status code, which is all any
+Indian SMS or WhatsApp gateway needs; `webhook+http://` exists because a
+gateway inside a departmental network is legitimately plaintext — but it has
+to be **spelled out in the configuration**, since what is being posted is an
+officer's phone number and the text of a finding, and the status endpoint
+reports when it is in use.
+
+**The decision that matters is two states, not one.** `unsendable` means
+nothing is configured; `failed` means something was tried and refused.
+Collapsing them would hide a misconfigured mail host behind a state that looks
+expected — and a department would discover in an enquiry that six months of
+notices went nowhere. That is precisely the failure this platform exists to
+prevent one level up, so it would be a poor place to introduce it.
+`data/check_notify.py` asserts the distinction, and asserts that every state
+`deliver()` can return is one the schema's CHECK constraint will store.
+
+**governance.app_user had no email and no phone**, so "notify the assignee"
+was not a deferred feature, it was one that could not be expressed. The
+columns are added in `db/08_notifications.sql`, seeded at `.invalid` — RFC
+2606 guarantees it can never resolve, and a plausible demo address is how a
+test message reaches a real inbox.
+
+## D12 · Royalty is defined once, in SQL, and the Python copy is held to it
+**2 Oct 2026 · correctness · found by moving the arithmetic**
+
+Production returns, royalty demands and payments can now be filed. Building
+that needed the demand arithmetic in a handler, and the arithmetic existed
+only inside `data/generate_seed.py` — so the choice was to copy it (D5 for the
+third time, after the grade-band rule and the audit-chain verifier) or to move
+it.
+
+**Moved.** `revenue.v_demand_basis` in `db/01_schema.sql` is the definition;
+the seed generator and `POST /api/v1/revenue/demands/generate` both insert
+straight from it. The refactor was proved inert: the regenerated seed's 1107
+demands fingerprint identically to the ones before it, so the view reproduces
+the old expression to the rupee.
+
+**What moving it uncovered.** `data/preview_server.py` had a second copy, and
+it was wrong. It charged all ten minerals at coal's rates — 14% ad valorem
+plus a flat ₹400/tonne cess — when four of them (Dolomite, Laterite,
+Limestone, Quartz) are charged a flat rate per tonne and none of the other
+nine owes the cess at all. Across the seeded register that overstated total
+demanded revenue by about 80%, ₹14,000 crore: limestone by 4.6×, laterite by
+5.1×. **Coal matched exactly**, which is why it survived — the one mineral
+anybody spot-checks was the one the constants were taken from.
+
+The same mistake sat in a third place: `/analytics/grade-slippage` multiplied
+every price gap by `0.14` in both backends, so Chromite (15%) and Manganese
+(5%) were wrong, and Limestone — whose royalty does not move with the notified
+price at all — carried a rupee figure for a shortfall that does not exist, in
+the one view whose output is meant to survive an appeal.
+
+**The preview still needs Python**, having no database to ask, so
+`api/royalty.py` exists — Decimal and `ROUND_HALF_UP`, because PostgreSQL
+rounds half away from zero and Python's `round()` rounds half to even.
+`data/check_royalty.py` recomputes **every** seeded demand with it and fails
+unless it matches the view to the paisa, across all ten minerals. Two
+implementations are tolerable only with something that compares them on real
+data; a worked example would have passed throughout.
+
+**A late return is not re-charged, and now says so.** A quarter's demand is
+UNIQUE on `(mine_id, period_start)`, so production filed after the demand was
+raised is never charged. `/revenue/demands/generate` reports those quarters
+and the uncharged tonnage rather than leaving a silent revenue leak. The
+supplementary-demand workflow is a decision, not a handler; see Still Open.
+
+## D11 · No OCR engine is bundled; an unread page says so
+**2 Oct 2026 · scope · implements the write side of the repository**
+
+`POST /api/v1/documents` exists on both backends. A born-digital PDF is read
+with pypdf and its text is searchable immediately. A **scan** is a different
+matter: reading it needs a rasteriser (poppler) plus an OCR engine, roughly
+400 MB of system packages in an image that is otherwise 200 MB, for a
+capability the department may not want on this node at all.
+
+**Decided: store the bytes, record the document, mark it `ocr_required`, and
+say why.** `api/ocr.py` already works with whatever engine is installed, so an
+image built with tesseract gets `ocr_complete` from the same code path and no
+code changes. The default build does not pretend.
+
+**The page's text is NULL, never the empty string.** This is the decision that
+matters and it is invisible in a response body. An empty string is indexed,
+matches nothing, and returns no hits with no reason — so an officer searching
+for a condition that is on page 4 of a scanned clearance concludes the
+condition is not there. NULL plus `ocr_required` says "this platform has not
+read that page", which is true, visible in `/documents/coverage`, and
+actionable. `data/check_intake.py` asserts it on every path.
+
+**Uploads land as `pending_approval` and nothing approves them yet.** The
+status column has four values and this adds one transition into the first two.
+An approval route is not built; see Still Open.
+
+## D10 · A case's jurisdiction is its subject's; an unresolvable subject is state-wide
+**2 Oct 2026 · security · found by running the stack**
+
+`enforcement` is created in `db/05_enforcement.sql`, which runs *after*
+`04_security.sql` has already granted on the schemas that existed then. So the
+schema shipped with no grants at all: `minewatch_app` could not count the
+cases, and every enforcement route answered 500 against a real database. The
+file-backed store in `api/case_store.py` has no grants to get wrong, and
+`check_cases.py` tests that one, so the ladder was green throughout. **A
+feature can be fully implemented, fully tested, and fully broken at once.**
+
+Granting access forced a question the schema had deferred. `subject_id` is
+deliberately not a foreign key — a case can be raised against a lease from an
+imported register with no seeded mine behind it — so a case about a lease has
+no district to compare a claim against.
+
+**Decided: resolve the subject to a mine where possible; where not, the case
+is visible to `scope = 'all'` only.** The two failure modes are opposite and
+both bad — show it to everyone and an Odisha officer reads Telangana's
+enforcement file; show it to nobody and a real finding becomes unactionable.
+State-wide scope keeps it actionable by the officers who could have acted on
+it anyway. Reversing this means changing one function,
+`enforcement.subject_in_scope()`.
+
+**UPDATE is granted per column.** Advancing a case is an UPDATE guarded by a
+trigger, so the privilege cannot be withheld; it is narrowed to the four
+columns an advance moves. `evidence`, `opened_by`, `opened_at`, `subject_id`
+and `finding_kind` are not writable by the application role at all, so the
+frozen-evidence rule is now a privilege as well as a trigger.
+
+`check_security.py` grew seven assertions against the enforcement schema as
+the role the API connects as — the rung whose absence let this through.
+
 ## D9 · The Java delivery API starts with /ref, and Kong decides what has moved
 **2 Oct 2026 · architecture · implements D4**
 
@@ -193,7 +432,7 @@ one place and nothing has to be migrated.
 
 ## Still open
 
-All seven remain open. Four have moved since they were written, and the
+All seven remain open, and three have been added. Four have moved since they were written, and the
 "where it stands" column exists so none of them is decided on stale
 information — the commonest way a decision gets re-litigated here.
 
@@ -205,4 +444,7 @@ information — the commonest way a decision gets re-litigated here.
 | Automated change detection: a UAT commitment or an enhancement | SRS | PM | **Now answerable with a number.** D7: separation on real ground is 1.7×–2.4×, measured. Committing it as a UAT criterion means committing to that, and `data/calibrate.py` re-measures it on demand. |
 | Band-edge convention for non-coal minerals (see D5) | before real royalty data | domain + Department | Unchanged, and still ahead of any real royalty figure. |
 | §16.4 evidence position on turnover and prior experience | **pre-award, blocking** | finance / BD | Unchanged. The only item here that blocks the bid rather than the build. |
+| Who approves a filed document, and on what evidence | SRS | Department | **New (D11).** Upload writes `status = 'pending_approval'` and there is no route that moves it. The states exist in `db/01_schema.sql`; the workflow and the authority to run it do not. |
+| Supplementary demands for production filed after a quarter closes | SRS | Department + finance | **New (D12).** A raised demand cannot be re-raised, so a late return's tonnes go uncharged. The platform reports the gap; who may raise a supplementary demand, and on what authority, is not an engineering question. |
+| Shapefile export, and which SMS/email gateway the department will issue credentials for | SRS | Department IT | **New (D13).** Both are supplier questions, not engineering ones: `MINEWATCH_NOTIFY` takes an smtp:// or webhook:// URL today, and shapefile is one dependency and a day whenever a department requires it. |
 | Named owner of the model licence register | SRS | AI/ML + compliance | **May be moot.** D8 decided against an AI/ML service, so there is no model to license. Revisit only if that decision is reversed. |

@@ -13505,52 +13505,21 @@ FROM mine_master.mine m
 WHERE m.id % 6 = 0;
 
 
--- quarterly royalty demands, charged the way each mineral actually is:
--- ad valorem on the notified price of the declared band, or a flat rate
--- per unit. DMF and NMET ride on royalty; the per-unit cess is coal-only.
+-- quarterly royalty demands, straight from revenue.v_demand_basis in
+-- db/01_schema.sql. The arithmetic -- ad valorem on the notified price of
+-- the declared band or a flat rate per unit, DMF and NMET riding on
+-- royalty, a flat per-unit cess -- is defined there and nowhere else,
+-- because POST /api/v1/revenue/demands/generate raises demands the same
+-- way and a second copy here would drift from it.
 
 INSERT INTO revenue.royalty_demand
     (mine_id, period_start, period_end, quantity_t, grade_id, basic_price, royalty_pct,
      royalty_amount, dmf_amount, nmet_amount, cess_amount, total_due, due_date)
-SELECT
-    p.mine_id,
-    date_trunc('quarter', p.period_start)::date,
-    (date_trunc('quarter', p.period_start) + interval '3 months - 1 day')::date,
-    SUM(p.rom_tonne),
-    mg.grade_id,
-    cg.basic_price,
-    COALESCE(mn.royalty_pct, 0),
-    -- royalty
-    ROUND(CASE WHEN mn.royalty_basis = 'ad_valorem'
-               THEN SUM(p.rom_tonne) * cg.basic_price * mn.royalty_pct / 100.0
-               ELSE SUM(p.rom_tonne) * mn.royalty_rate END, 2),
-    -- DMF, a percentage of royalty
-    ROUND(CASE WHEN mn.royalty_basis = 'ad_valorem'
-               THEN SUM(p.rom_tonne) * cg.basic_price * mn.royalty_pct / 100.0
-               ELSE SUM(p.rom_tonne) * mn.royalty_rate END
-          * mn.dmf_pct / 100.0, 2),
-    -- NMET, likewise
-    ROUND(CASE WHEN mn.royalty_basis = 'ad_valorem'
-               THEN SUM(p.rom_tonne) * cg.basic_price * mn.royalty_pct / 100.0
-               ELSE SUM(p.rom_tonne) * mn.royalty_rate END
-          * mn.nmet_pct / 100.0, 2),
-    ROUND(SUM(p.rom_tonne) * mn.cess_per_unit, 2),
-    ROUND(
-        (CASE WHEN mn.royalty_basis = 'ad_valorem'
-              THEN SUM(p.rom_tonne) * cg.basic_price * mn.royalty_pct / 100.0
-              ELSE SUM(p.rom_tonne) * mn.royalty_rate END)
-        * (1 + mn.dmf_pct / 100.0 + mn.nmet_pct / 100.0)
-        + SUM(p.rom_tonne) * mn.cess_per_unit, 2),
-    (date_trunc('quarter', p.period_start) + interval '4 months')::date
-FROM operations.production_period p
-JOIN mine_master.mine m        ON m.id = p.mine_id
-JOIN mine_master.mineral mn    ON mn.id = m.mineral_id
-JOIN mine_master.mine_grade mg ON mg.mine_id = p.mine_id AND mg.is_primary
-JOIN mine_master.mineral_grade cg ON cg.id = mg.grade_id
-GROUP BY p.mine_id, date_trunc('quarter', p.period_start), mg.grade_id,
-         cg.basic_price, mn.royalty_basis, mn.royalty_pct, mn.royalty_rate,
-         mn.dmf_pct, mn.nmet_pct, mn.cess_per_unit
-ORDER BY p.mine_id, date_trunc('quarter', p.period_start);
+SELECT mine_id, period_start, period_end, quantity_t, grade_id, basic_price,
+       royalty_pct, royalty_amount, dmf_amount, nmet_amount, cess_amount,
+       total_due, due_date
+FROM revenue.v_demand_basis
+ORDER BY mine_id, period_start;
 
 
 -- Deterministic payment allocation: hash-bucketed so reruns are identical.

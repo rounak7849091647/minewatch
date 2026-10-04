@@ -35,7 +35,7 @@ import os
 import re
 import statistics
 import sys
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs, unquote
@@ -72,15 +72,24 @@ import grades as grade_rule  # noqa: E402
 import watch  # noqa: E402
 import cases as cases_mod  # noqa: E402
 import objectstore  # noqa: E402
+import intake  # noqa: E402
+import returns as rtn  # noqa: E402
+import royalty as royalty_rule  # noqa: E402
+import exports as xp  # noqa: E402
+import notify  # noqa: E402
 import ocr  # noqa: E402
 import case_store  # noqa: E402
 
 TODAY = date(2026, 8, 6)
 
-ROYALTY_PCT = 14.00
-DMF_PCT = 30.00
-NMET_PCT = 2.00
-CESS_PER_TONNE = 400.00
+# The royalty constants that used to live here are gone, and their absence is
+# the fix. They were coal's -- 14% ad valorem, 30% DMF, 2% NMET, 400/tonne
+# cess -- and this file applied them to all ten minerals, four of which are
+# charged a flat rate per tonne and nine of which owe no cess at all. Every
+# rate now comes from mine_master.mineral, through api/royalty.py, which
+# data/check_royalty.py holds to revenue.v_demand_basis on all 1107 seeded
+# demands. A constant named for a quantity that varies per mineral is how
+# this happened; there is nowhere left to put one.
 
 # ==========================================================================
 # SQL literal parsing
@@ -661,19 +670,34 @@ class Model:
             if gid is None:
                 continue
             price = float(self.grades[gid]["basic_price"])
-            royalty = round(qty * price * ROYALTY_PCT / 100.0, 2)
-            dmf = round(royalty * DMF_PCT / 100.0, 2)
-            nmet = round(royalty * NMET_PCT / 100.0, 2)
-            cess = round(qty * CESS_PER_TONNE, 2)
-            total = round(royalty * (1 + DMF_PCT / 100.0 + NMET_PCT / 100.0) + cess, 2)
-            qe = date(qs.year + (qs.month + 2) // 12, (qs.month + 2) % 12 + 1, 1) - timedelta(days=1)
-            due = date(qs.year + (qs.month + 3) // 12, (qs.month + 3) % 12 + 1, 1)
+            # Per MINERAL, not per coal. This used to charge all ten minerals
+            # 14% ad valorem plus coal's flat 400/tonne cess; four of them are
+            # charged a flat rate per tonne and none of the other nine owes
+            # the cess, so every non-coal figure this server showed was wrong
+            # -- limestone by 4.6 times, and the register as a whole by about
+            # 80%. Coal matched exactly, which is why it went unseen.
+            #
+            # api/royalty.py is the one Python implementation, and
+            # data/check_royalty.py holds it to revenue.v_demand_basis across
+            # every seeded demand.
+            mn = self.minerals[self.mines[mine_id]["mineral_id"]]
+            money = royalty_rule.demand(
+                quantity_t=qty, basic_price=price,
+                royalty_basis=mn["royalty_basis"],
+                royalty_pct=mn["royalty_pct"], royalty_rate=mn["royalty_rate"],
+                dmf_pct=mn["dmf_pct"], nmet_pct=mn["nmet_pct"],
+                cess_per_unit=mn["cess_per_unit"])
+            _qs, qe, due = royalty_rule.quarter_bounds(qs)
             self.demands.append({
                 "id": i, "mine_id": mine_id, "period_start": qs, "period_end": qe,
-                "quantity_t": round(qty, 2), "grade_id": gid, "basic_price": price,
-                "royalty_pct": ROYALTY_PCT, "royalty_amount": royalty,
-                "dmf_amount": dmf, "nmet_amount": nmet, "cess_amount": cess,
-                "total_due": total, "due_date": due,
+                "quantity_t": float(money["quantity_t"]), "grade_id": gid,
+                "basic_price": price,
+                "royalty_pct": float(money["royalty_pct"]),
+                "royalty_amount": float(money["royalty_amount"]),
+                "dmf_amount": float(money["dmf_amount"]),
+                "nmet_amount": float(money["nmet_amount"]),
+                "cess_amount": float(money["cess_amount"]),
+                "total_due": float(money["total_due"]), "due_date": due,
             })
 
         # Replicates ('x'||substr(md5(id),1,8))::bit(32)::bigint % 100 —
@@ -988,6 +1012,7 @@ class Model:
             if ag is None or float(ag["basic_price"]) <= float(dg["basic_price"]):
                 continue
             m = self.mines[g["mine_id"]]
+            mn_rule = self.minerals[m["mineral_id"]]
             gap = float(ag["basic_price"]) - float(dg["basic_price"])
             self.v_slippage.append({
                 "analysis_id": g["id"], "mine_id": g["mine_id"],
@@ -999,7 +1024,13 @@ class Model:
                 "declared_price": float(dg["basic_price"]),
                 "analysed_price": float(ag["basic_price"]),
                 "price_gap_per_t": r(gap),
-                "royalty_short_per_t": r(gap * ROYALTY_PCT / 100.0),
+                # The mineral's own rate, and zero where royalty is charged
+                # per unit: a limestone band moving does not move a royalty
+                # that is 80 rupees a tonne whatever the notified price.
+                "royalty_basis": mn_rule["royalty_basis"],
+                "royalty_short_per_t": r(
+                    gap * float(mn_rule["royalty_pct"] or 0) / 100.0
+                    if mn_rule["royalty_basis"] == "ad_valorem" else 0.0),
                 "lab": g["lab"],
             })
         self.v_slippage.sort(key=lambda x: (-x["price_gap_per_t"], x["sampled_on"] or date.min))
@@ -3214,17 +3245,19 @@ class CalibrationApi:
 
     def __init__(self, path):
         self.path = path
+        self.sar_path = path.with_name("calibration_sar.json")
 
-    def calibration(self, q):
+    @staticmethod
+    def _read(path, how):
         try:
-            doc = json.loads(self.path.read_text(encoding="utf-8"))
+            doc = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return {"measured": False,
-                    "note": ("data/calibration.json does not exist. Run "
-                             "`python data/calibrate.py` to measure the "
-                             "threshold against real scenes. Until then the "
-                             "detector's discriminating power on this ground "
-                             "is unmeasured, which is not the same as good.")}
+                    "note": (f"data/{path.name} does not exist. Run `{how}` to "
+                             f"measure the threshold against real scenes. "
+                             f"Until then the detector's discriminating power "
+                             f"on this ground is unmeasured, which is not the "
+                             f"same as good.")}
         s = doc.get("summary") or {}
         at = s.get("interpreted_at_threshold")
         row = next((r for r in (s.get("by_threshold") or [])
@@ -3243,6 +3276,14 @@ class CalibrationApi:
             "control_bias": doc.get("control_bias"),
             "by_threshold": s.get("by_threshold") or [],
         }
+
+    def calibration(self, q):
+        # Both sensors, because they disagree about which ground is readable
+        # and that disagreement is the useful part. The optical figures stay
+        # at the top level so existing clients keep working.
+        optical = self._read(self.path, "python data/calibrate.py")
+        sar = self._read(self.sar_path, "python data/calibrate.py --sar")
+        return {**optical, "sensors": {"optical": optical, "sar": sar}}
 
 
 class QueueApi:
@@ -3301,6 +3342,405 @@ class QueueApi:
         }
 
 
+class NotifyApi:
+    """
+    The notification log, for the backend that has no database.
+
+    THE RULES AND THE WORDING COME FROM api/notify.py, which both backends
+    import: what a message says, which backends exist, and the difference
+    between 'unsendable' (nothing is configured) and 'failed' (something was
+    tried and refused) are defined once. This class stores rows and nothing
+    else.
+
+    No jurisdiction is applied, because this server has no identity. The
+    deployed backend scopes the log by the mine each message concerns, in
+    db/08_notifications.sql, because a notification body quotes the finding.
+    """
+
+    LOG = ROOT / "data" / "notifications.json"
+
+    def __init__(self, model):
+        self.M = model
+        self.rows = []
+        try:
+            self.rows = json.loads(self.LOG.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            if self.LOG.exists():
+                raise
+
+    def status(self, q):
+        return notify.status()
+
+    def queue(self, *, entity, entity_id, mine_id, subject, body, actor,
+              channel="email"):
+        mine = self.M.mines.get(mine_id)
+        if mine is None:
+            return 0
+        people = [u for u in self.M.users
+                  if u.get("is_active", True)
+                  and (u.get("district_id") in (None, mine["district_id"]))]
+        for u in people:
+            self.rows.append({
+                "id": len(self.rows) + 1, "channel": channel,
+                "recipient": u.get("email")
+                             or f"{u['username']}@minewatch.invalid",
+                "entity": entity, "entity_id": str(entity_id),
+                "mine_id": mine_id, "mine_code": mine["mine_code"],
+                "subject": subject, "body": body, "state": "queued",
+                "backend": None, "queued_by": actor,
+                "queued_at": datetime.now().isoformat(timespec="seconds"),
+                "attempted_at": None, "detail": None})
+        self._flush()
+        return len(people)
+
+    def list(self, q):
+        state = (q.get("state") or "").strip()
+        entity = (q.get("entity") or "").strip()
+        try:
+            limit = max(1, min(2000, int(q.get("limit") or 200)))
+        except ValueError:
+            limit = 200
+        rows = [r for r in self.rows
+                if (not state or r["state"] == state)
+                and (not entity or r["entity"] == entity)]
+        by_state = {}
+        for r in self.rows:
+            by_state[r["state"]] = by_state.get(r["state"], 0) + 1
+        return {"notifications": list(reversed(rows))[:limit],
+                "by_state": by_state, "delivery": notify.status()}
+
+    def dispatch(self, q):
+        try:
+            limit = max(1, min(500, int(q.get("limit") or 50)))
+        except ValueError:
+            limit = 50
+        counts = {"sent": 0, "failed": 0, "unsendable": 0}
+        for r in [x for x in self.rows if x["state"] == "queued"][:limit]:
+            state, backend, detail = notify.deliver(
+                r["recipient"], r["subject"], r["body"], r["channel"])
+            counts[state] = counts.get(state, 0) + 1
+            r.update(state=state, backend=backend, detail=detail,
+                     attempted_at=datetime.now().isoformat(timespec="seconds"))
+        self._flush()
+        return {"attempted": sum(counts.values()), **counts,
+                "delivery": notify.status()}
+
+    def _flush(self):
+        tmp = self.LOG.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self.rows, indent=1), encoding="utf-8")
+        os.replace(tmp, self.LOG)
+
+
+class ExportApi:
+    """
+    The same exports the FastAPI service offers, from the same registry idea.
+
+    EACH ENTRY CALLS THE HANDLER THAT ALREADY SERVES THAT DATASET, so an
+    export cannot drift from what the portal shows: no second query, no
+    second filter. The formats come from api/exports.py, which both backends
+    import, so a KML written here and a KML written there are the same
+    dialect -- and data/check_exports.py reads both back with data/kml.py.
+    """
+
+    def __init__(self, api, handler):
+        self.A = api
+        self.H = handler
+
+    def _registry(self):
+        A, H = self.A, self.H
+        spatial = {
+            "mines":      (lambda: A.mines_geojson({}), "mine boundaries, current version"),
+            "pits":       (lambda: A.pits_geojson({}), "worked pit outlines"),
+            "dumps":      (lambda: A.dumps_geojson({}), "overburden dumps"),
+            "subsidence": (lambda: A.subsidence_geojson({}), "subsidence zones (needs clearance)"),
+            "change":     (lambda: A.change_layer({}), "detected change polygons"),
+            "imported":   (lambda: A.imported_layer({}), "boundaries imported from OSM"),
+            "real-sites": (lambda: A.real_sites_layer({}), "real monitored sites"),
+        }
+        tabular = {
+            "demands":        (lambda: H.filing.list_demands({"limit": 2000})["demands"],
+                               "royalty demands with what has been paid"),
+            "grade-slippage": (lambda: A.grade_slippage({"limit": 2000}),
+                               "declared grade below third-party analysis"),
+            "watchlist":      (lambda: A.watchlist({"limit": 2000}),
+                               "mines ranked by risk"),
+            "cases":          (lambda: H.cases.list_cases({"limit": 1000})["cases"],
+                               "enforcement cases and their state"),
+        }
+        return spatial, tabular
+
+    def datasets(self, q):
+        spatial, tabular = self._registry()
+        return {
+            "formats": list(xp.FORMATS),
+            "spatial_only": list(xp.SPATIAL_ONLY),
+            "datasets": (
+                [{"name": n, "kind": "spatial", "about": a,
+                  "formats": list(xp.FORMATS)}
+                 for n, (_f, a) in sorted(spatial.items())]
+                + [{"name": n, "kind": "tabular", "about": a,
+                    "formats": [f for f in xp.FORMATS
+                                if f not in xp.SPATIAL_ONLY and f != "geojson"]}
+                   for n, (_f, a) in sorted(tabular.items())]),
+            "note": ("Shapefile is not offered. It is still what most Indian "
+                     "government GIS exchanges use, so this is a real gap: it "
+                     "needs a binary writer and a DBF sidecar with a "
+                     "10-character field-name limit, and GeoPackage is the "
+                     "format OGC published to replace it."),
+        }
+
+    def export(self, dataset, fmt):
+        """Returns (body, media_type, filename) or raises xp.ExportError."""
+        spatial_reg, tabular_reg = self._registry()
+        fmt = (fmt or "").lower()
+        if fmt not in xp.FORMATS:
+            raise xp.ExportError(f"{fmt!r} is not a format this platform "
+                                 f"writes; try {', '.join(xp.FORMATS)}")
+        spatial = dataset in spatial_reg
+        if not spatial and dataset not in tabular_reg:
+            raise KeyError(dataset)
+        if not spatial and fmt in xp.SPATIAL_ONLY:
+            raise xp.ExportError(f"{dataset} has no geometry, so it cannot be "
+                                 f"written as {fmt}. Try csv or xlsx.")
+        data = (spatial_reg if spatial else tabular_reg)[dataset][0]()
+        if fmt == "geojson":
+            if not spatial:
+                raise xp.ExportError(f"{dataset} has no geometry")
+            body = json.dumps(data, default=str).encode()
+        elif fmt == "kml":
+            body = xp.to_kml(data, name=f"MineWatch \u2014 {dataset}")
+        elif fmt == "gpkg":
+            body = xp.to_gpkg(data, table=dataset.replace("-", "_"))
+        else:
+            rows = xp.flatten(data) if spatial else data
+            body = (xp.to_csv(rows) if fmt == "csv"
+                    else xp.to_xlsx(rows, sheet=dataset))
+        stamp = date.today().isoformat()
+        return body, xp.MEDIA[fmt], f"minewatch-{dataset}-{stamp}.{fmt}"
+
+
+class FilingApi:
+    """
+    Production returns, royalty demands and payments, filed into the preview.
+
+    THE RULES COME FROM THE SAME TWO MODULES the FastAPI service uses:
+    api/returns.py decides what a return and a payment must say, and
+    api/royalty.py computes what a quarter owes. This class is wiring and
+    persistence. What it must not contain is arithmetic -- the last time this
+    file computed royalty itself it charged limestone at coal's rate for two
+    releases.
+
+    NO JURISDICTION, because this server has no identity (see the health
+    endpoint). The deployed backend refuses an out-of-district filing in
+    db/07_revenue_intake.sql.
+    """
+
+    FILINGS = ROOT / "data" / "filed_returns.json"
+
+    def __init__(self, model):
+        self.M = model
+
+    def _mine(self, mine_code):
+        return next((m for m in self.M.mines.values()
+                     if m.get("mine_code") == mine_code), None)
+
+    def file_returns(self, body, entry_mode):
+        rows = body if isinstance(body, list) else [body]
+        if not rows or not all(isinstance(r, dict) for r in rows):
+            return {"detail": "send a return object, or a list of them"}, 400
+        if len(rows) > rtn.MAX_ROWS:
+            return {"detail": f"more than {rtn.MAX_ROWS} returns"}, 400
+
+        # Validated and checked for collisions BEFORE anything is written, so
+        # a batch lands whole or not at all -- the same promise the SQL
+        # backend keeps with a transaction.
+        staged = []
+        for row in rows:
+            where = f" (row {row['_row']})" if row.get("_row") else ""
+            try:
+                r = rtn.validate_return(row)
+            except rtn.ReturnError as e:
+                return {"detail": f"{e}{where}"}, 400
+            mine = self._mine(r["mine_code"])
+            if mine is None:
+                return {"detail": f"no mine {r['mine_code']!r}"}, 404
+            clash = any(p["mine_id"] == mine["id"]
+                        and p["period_start"] == r["period_start"]
+                        for p in self.M.production)
+            if clash or any(t["mine_id"] == mine["id"]
+                            and t["period_start"] == r["period_start"]
+                            for t in staged):
+                return {"detail": f"a return for {r['mine_code']} beginning "
+                                  f"{r['period_start']} has already been "
+                                  f"filed{where}; this platform does not "
+                                  f"overwrite a filed return"}, 409
+            staged.append({**r, "mine_id": mine["id"]})
+
+        next_id = 1 + max([p["id"] for p in self.M.production] or [0])
+        filed = []
+        for n, r in enumerate(staged):
+            rec = {"id": next_id + n, "mine_id": r["mine_id"],
+                   "period_start": r["period_start"],
+                   "period_end": r["period_end"],
+                   "rom_tonne": r["rom_tonne"],
+                   "ob_removed_cum": r["ob_removed_cum"],
+                   "beneficiated_tonne": r["beneficiated_tonne"],
+                   "closing_stock_t": r["closing_stock_t"],
+                   "working_days": r["working_days"],
+                   "entry_mode": entry_mode, "created_by": "preview"}
+            self.M.production.append(rec)
+            filed.append({**rec, "mine_code": r["mine_code"]})
+        self._persist("production", filed)
+        return {"filed": len(filed), "entry_mode": entry_mode,
+                "returns": filed}, 201
+
+    def generate_demands(self, body):
+        mine_code = str((body or {}).get("mine_code") or "").strip()
+        if not mine_code:
+            return {"detail": "mine_code is required"}, 400
+        mine = self._mine(mine_code)
+        if mine is None:
+            return {"detail": f"no mine {mine_code!r}"}, 404
+        want = None
+        if (body or {}).get("quarter_start"):
+            try:
+                want = royalty_rule.quarter_bounds(
+                    date.fromisoformat(str(body["quarter_start"])))[0]
+            except ValueError:
+                return {"detail": f"quarter_start "
+                                  f"{body['quarter_start']!r} is not a date"}, 400
+
+        already = {d["period_start"] for d in self.M.demands
+                   if d["mine_id"] == mine["id"]}
+        buckets = {}
+        for p in self.M.production:
+            if p["mine_id"] != mine["id"]:
+                continue
+            qs = royalty_rule.quarter_bounds(p["period_start"])[0]
+            buckets[qs] = buckets.get(qs, 0.0) + float(p["rom_tonne"])
+
+        gid = self.M.primary_grade.get(mine["id"])
+        if gid is None:
+            return {"detail": f"{mine_code} has no primary grade, so no "
+                              f"notified price to charge against"}, 409
+        mn = self.M.minerals[mine["mineral_id"]]
+        price = float(self.M.grades[gid]["basic_price"])
+        next_id = 1 + max([d["id"] for d in self.M.demands] or [0])
+        raised = []
+        for qs in sorted(buckets):
+            if qs in already or (want is not None and qs != want):
+                continue
+            money = royalty_rule.demand(
+                quantity_t=buckets[qs], basic_price=price,
+                royalty_basis=mn["royalty_basis"], royalty_pct=mn["royalty_pct"],
+                royalty_rate=mn["royalty_rate"], dmf_pct=mn["dmf_pct"],
+                nmet_pct=mn["nmet_pct"], cess_per_unit=mn["cess_per_unit"])
+            _qs, qe, due = royalty_rule.quarter_bounds(qs)
+            d = {"id": next_id + len(raised), "mine_id": mine["id"],
+                 "period_start": qs, "period_end": qe,
+                 "quantity_t": float(money["quantity_t"]), "grade_id": gid,
+                 "basic_price": price,
+                 "royalty_pct": float(money["royalty_pct"]),
+                 "royalty_amount": float(money["royalty_amount"]),
+                 "dmf_amount": float(money["dmf_amount"]),
+                 "nmet_amount": float(money["nmet_amount"]),
+                 "cess_amount": float(money["cess_amount"]),
+                 "total_due": float(money["total_due"]), "due_date": due}
+            self.M.demands.append(d)
+            raised.append(d)
+        self._persist("demands", raised)
+        # Quarters whose demand was raised before every return was filed, so
+        # the extra tonnes are never charged and nothing says so. Same
+        # reasoning as the SQL backend's query of the same name.
+        understated = []
+        for d in self.M.demands:
+            if d["mine_id"] != mine["id"]:
+                continue
+            filed = round(buckets.get(d["period_start"], 0.0), 2)
+            if filed > float(d["quantity_t"]):
+                understated.append({
+                    "period_start": d["period_start"],
+                    "demanded_t": d["quantity_t"], "filed_t": filed,
+                    "uncharged_t": round(filed - float(d["quantity_t"]), 2)})
+        return {"mine_code": mine_code, "raised": len(raised),
+                "demands": raised,
+                "already_raised": sorted(str(p) for p in already),
+                "understated": understated}, 201
+
+    def list_demands(self, q):
+        """The counterpart of GET /revenue/demands; see the note on the route."""
+        M = self.M
+        code = (q.get("mine_code") or "").strip()
+        unpaid = str(q.get("unpaid_only") or "").lower() in ("1", "true", "yes")
+        try:
+            limit = max(1, min(2000, int(q.get("limit") or 200)))
+        except ValueError:
+            limit = 200
+        paid_by = {}
+        for p in M.payments:
+            paid_by[p["demand_id"]] = paid_by.get(p["demand_id"], 0.0) \
+                + float(p["paid_amount"])
+        today = date.today()
+        out = []
+        for d in M.demands:
+            mine = M.mines.get(d["mine_id"])
+            if mine is None or (code and mine["mine_code"] != code):
+                continue
+            paid = round(paid_by.get(d["id"], 0.0), 2)
+            outstanding = round(float(d["total_due"]) - paid, 2)
+            if unpaid and outstanding <= 0:
+                continue
+            mn = M.minerals[mine["mineral_id"]]
+            out.append({**d, "mine_code": mine["mine_code"],
+                        "mine_name": mine["mine_name"], "mineral": mn["name"],
+                        "royalty_basis": mn["royalty_basis"],
+                        "paid": paid, "outstanding": outstanding,
+                        "overdue": bool(d["due_date"] < today and outstanding > 0)})
+        out.sort(key=lambda r: (r["due_date"], r["id"]), reverse=True)
+        return {"demands": out[:limit]}
+
+    def record_payment(self, body):
+        try:
+            pay = rtn.validate_payment(body)
+        except rtn.ReturnError as e:
+            return {"detail": str(e)}, 400
+        demand = next((d for d in self.M.demands
+                       if d["id"] == pay["demand_id"]), None)
+        if demand is None:
+            return {"detail": f"no demand {pay['demand_id']}"}, 404
+        paid = sum(float(p["paid_amount"]) for p in self.M.payments
+                   if p["demand_id"] == demand["id"])
+        rec = {"id": 1 + max([p["id"] for p in self.M.payments] or [0]),
+               "demand_id": pay["demand_id"],
+               "paid_amount": pay["paid_amount"], "paid_on": pay["paid_on"],
+               "txn_ref": pay["txn_ref"]}
+        self.M.payments.append(rec)
+        self._persist("payments", [rec])
+        outstanding = round(float(demand["total_due"]) - paid
+                            - pay["paid_amount"], 2)
+        mine = self.M.mines[demand["mine_id"]]
+        return {**rec, "mine_code": mine["mine_code"],
+                "total_due": demand["total_due"],
+                "outstanding_after": outstanding,
+                "settles_the_demand": outstanding <= 0}, 201
+
+    def _persist(self, key, rows):
+        if not rows:
+            return
+        try:
+            held = json.loads(self.FILINGS.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            if self.FILINGS.exists():
+                raise          # a corrupt file is not silently emptied
+            held = {}
+        held.setdefault(key, []).extend(
+            {k: (v.isoformat() if isinstance(v, date) else v)
+             for k, v in row.items()} for row in rows)
+        tmp = self.FILINGS.with_suffix(".tmp")
+        tmp.write_text(json.dumps(held, indent=1), encoding="utf-8")
+        os.replace(tmp, self.FILINGS)
+
+
 class StorageApi:
     """
     The document binaries, and whether anything can read a scan.
@@ -3334,6 +3774,125 @@ class StorageApi:
                  "backend": getattr(self._store, "scheme", None),
                  "why_not": self._store_error}
         return {"object_store": store, "ocr": ocr.status()}
+
+    # The JSON this server's uploads live in, beside the case store and for
+    # the same reason: a preview that forgets what was filed the moment it
+    # restarts is not a repository, and the seeded dump must not be edited --
+    # it is regenerated.
+    UPLOADS = ROOT / "data" / "uploaded_documents.json"
+
+    def upload(self, fields, filename, blob):
+        """
+        File a document. The counterpart of api/main.py's POST /documents.
+
+        THE RULES ARE NOT RESTATED HERE. What may be uploaded, and what its
+        pages mean, come from api/intake.py; the key and the bytes go through
+        api/objectstore.py. Both backends call the same two modules, so there
+        is one definition of "a scan this platform cannot read" rather than
+        two that drift. What differs is only where the rows land: rows in
+        PostgreSQL there, JSON here.
+
+        NO JURISDICTION IS APPLIED, because this server has no identity to
+        apply one with -- see the note on the health endpoint. The PostGIS
+        backend refuses an out-of-district upload in db/06_document_intake.sql,
+        and that is the one that is deployed.
+        """
+        M = self.M
+        if self._store is None:
+            return {"detail": f"no object store is configured: "
+                              f"{self._store_error}"}, 503
+
+        category = (fields.get("category") or "").strip()
+        title = (fields.get("title") or "").strip()
+        mine_code = (fields.get("mine_code") or "").strip()
+        if not category or not title:
+            return {"detail": "category and title are both required"}, 400
+
+        try:
+            ext, media = intake.validate(filename, len(blob))
+        except intake.IntakeError as e:
+            return {"detail": str(e)}, 400
+
+        mine = next((m for m in M.mines.values()
+                     if m.get("mine_code") == mine_code), None)
+        if mine is None:
+            return {"detail": f"no mine {mine_code!r}"}, 404
+
+        valid_until = None
+        if fields.get("valid_until"):
+            try:
+                valid_until = date.fromisoformat(fields["valid_until"].strip())
+            except ValueError:
+                return {"detail": f"valid_until {fields['valid_until']!r} is "
+                                  f"not a date in YYYY-MM-DD form"}, 400
+
+        version = 1 + max(
+            [d["version"] for d in M.docs
+             if d["mine_id"] == mine["id"] and d.get("category") == category
+             and d.get("title") == title] or [0])
+        doc_id = 1 + max([d["id"] for d in M.docs] or [0])
+
+        tmp = ROOT / "data" / f".upload-{doc_id}{ext}"
+        try:
+            tmp.write_bytes(blob)
+            try:
+                read = intake.read(tmp, ext)
+            except intake.IntakeError as e:
+                return {"detail": str(e)}, 400
+            key = objectstore.key_for(mine_code=mine["mine_code"],
+                                      document_id=doc_id, version=version,
+                                      filename=filename)
+            stored = self._store.put(key, str(tmp))
+        except objectstore.ObjectStoreError as e:
+            return {"detail": f"the document was not stored: {e}"}, 502
+        finally:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+
+        doc = {"id": doc_id, "mine_id": mine["id"], "category": category,
+               "title": title, "object_key": key, "version": version,
+               "status": "pending_approval", "valid_until": valid_until,
+               "page_count": read["page_count"],
+               "ocr_status": read["ocr_status"],
+               "ocr_engine": read["ocr_engine"],
+               "uploaded_by": "preview", "uploaded_at": None}
+        pages = [{"id": doc_id * 1000 + pg["page_no"], "document_id": doc_id,
+                  "page_no": pg["page_no"], "text": pg["text"],
+                  "ocr_confidence": pg["ocr_confidence"]}
+                 for pg in read["pages"]]
+
+        # Into the live model, so search, /documents/{id} and the file route
+        # see it without a restart.
+        M.docs.append(doc)
+        M.docs_by_id[doc_id] = doc
+        M.docs_by_mine.setdefault(mine["id"], []).append(doc)
+        M.doc_pages.extend(pages)
+        M.pages_by_doc[doc_id] = pages
+
+        self._persist(doc, pages)
+        out = dict(doc)
+        out.update({"bytes": stored["bytes"], "sha256": stored["sha256"],
+                    "media_type": media, "pages_stored": read["page_count"],
+                    "note": read["note"]})
+        return out, 201
+
+    def _persist(self, doc, pages):
+        """Append to the uploads file, atomically. A restart keeps the filing."""
+        try:
+            held = json.loads(self.UPLOADS.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            if self.UPLOADS.exists():
+                raise          # a corrupt file is not silently emptied
+            held = {"documents": [], "pages": []}
+        held["documents"].append({**doc, "valid_until":
+                                  doc["valid_until"].isoformat()
+                                  if doc["valid_until"] else None})
+        held["pages"].extend(pages)
+        tmp = self.UPLOADS.with_suffix(".tmp")
+        tmp.write_text(json.dumps(held, indent=1), encoding="utf-8")
+        os.replace(tmp, self.UPLOADS)
 
     def document_file(self, doc_id):
         d = self.M.docs_by_id.get(doc_id)
@@ -3463,6 +4022,18 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _send_bytes(self, body, media_type, filename):
+        """A download. Same shape as _send, for the things that are not JSON."""
+        self.send_response(200)
+        self.send_header("Content-Type", media_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Content-Disposition",
+                         f'attachment; filename="{filename}"')
+        self.send_header("Cache-Control", "no-store")
         self.send_header("Access-Control-Allow-Origin", "*")
         self.end_headers()
         self.wfile.write(body)
@@ -3636,6 +4207,10 @@ class Handler(BaseHTTPRequestHandler):
         simple = {
             f"{B}/health": A.health,
             f"{B}/storage/status": Handler.storage.status,
+            f"{B}/revenue/demands": Handler.filing.list_demands,
+            f"{B}/export/datasets": Handler.exports.datasets,
+            f"{B}/notifications": Handler.notify.list,
+            f"{B}/notifications/status": Handler.notify.status,
             f"{B}/enforcement/review-queue": Handler.queue.queue,
             f"{B}/detector/calibration": Handler.calibration.calibration,
             f"{B}/enforcement/cases": Handler.cases.list_cases,
@@ -3760,6 +4335,20 @@ class Handler(BaseHTTPRequestHandler):
         m = re.fullmatch(rf"{B}/exploration/blocks/(\d+)", p)
         if m:
             return A.block_assess(int(m.group(1)))
+        m = re.fullmatch(rf"{B}/export/([a-z-]+)\.([a-z]+)", p)
+        if m:
+            try:
+                body, media, filename = Handler.exports.export(
+                    m.group(1), m.group(2))
+            except KeyError:
+                return self._send({"detail": f"{m.group(1)!r} is not an "
+                                             f"exportable dataset; "
+                                             f"GET {B}/export/datasets lists "
+                                             f"them"}, 404)
+            except xp.ExportError as e:
+                return self._send({"detail": str(e)}, 400)
+            return self._send_bytes(body, media, filename)
+
         m = re.fullmatch(rf"{B}/documents/(\d+)", p)
         if m:
             return A.doc_detail(int(m.group(1)))
@@ -3791,28 +4380,129 @@ class Handler(BaseHTTPRequestHandler):
             return self._send({"detail": "Not found"}, 404)
 
         length = int(self.headers.get("Content-Length") or 0)
+        ctype = self.headers.get("Content-Type") or ""
+
+        # A file arrives as multipart, and only one route takes one. The
+        # equality test is also how data/check_api_parity.py learns that this
+        # server offers the route: it reads this file for exactly that shape,
+        # and a route it cannot see is a route it cannot hold to parity.
+        if ctype.startswith("multipart/form-data"):
+            if length > intake.MAX_BYTES:
+                return self._send({"detail": f"the upload exceeds the "
+                                             f"{intake.MAX_BYTES}-byte limit"},
+                                  413)
+            raw = self.rfile.read(length) if length else b""
+            try:
+                fields, files = _parse_multipart(ctype, raw)
+            except Exception as e:                    # noqa: BLE001
+                return self._send({"detail": f"malformed upload: {e}"}, 400)
+            if not files:
+                return self._send({"detail": "the upload has no file part"}, 400)
+            _, filename, blob = files[0]
+
+            if p == f"{B}/documents":
+                return self._send(*Handler.storage.upload(
+                    fields, filename, blob or b""))
+
+            if p == f"{B}/production/bulk":
+                name = (filename or "").lower()
+                if not name.endswith((".csv", ".xlsx")):
+                    return self._send(
+                        {"detail": "upload a .csv or .xlsx file"}, 400)
+                try:
+                    rows = (rtn.rows_from_csv(blob) if name.endswith(".csv")
+                            else rtn.rows_from_xlsx(blob))
+                except rtn.ReturnError as e:
+                    return self._send({"detail": str(e)}, 400)
+                return self._send(*Handler.filing.file_returns(
+                    rows, "bulk_upload"))
+
+            return self._send({"detail": "Not found"}, 404)
+
         if length > 1_000_000:
             return self._send({"detail": "body too large"}, 413)
         raw = self.rfile.read(length) if length else b"{}"
         try:
             body = json.loads(raw or b"{}")
-            if not isinstance(body, dict):
+            # A list is valid for POST /production, which files a batch of
+            # monthly returns; everything else needs an object and says so.
+            if not isinstance(body, (dict, list)):
+                raise ValueError("body must be a JSON object or a list")
+            if isinstance(body, list) and p != f"{B}/production":
                 raise ValueError("body must be a JSON object")
         except ValueError as e:
             return self._send({"detail": f"invalid JSON: {e}"}, 400)
 
         try:
+            if p == f"{B}/notifications/dispatch":
+                return self._send(Handler.notify.dispatch(
+                    {k: v[0] for k, v in parse_qs(u.query).items()}))
+            if p == f"{B}/production":
+                rows = body if isinstance(body, list) else [body]
+                mode = "form" if len(rows) == 1 else "api"
+                return self._send(*Handler.filing.file_returns(body, mode))
+            if p == f"{B}/revenue/demands/generate":
+                return self._send(*Handler.filing.generate_demands(body))
+            if p == f"{B}/revenue/payments":
+                return self._send(*Handler.filing.record_payment(body))
             if p == f"{B}/enforcement/cases":
                 return self._send(Handler.cases.open_case(body), 201)
             m = re.fullmatch(rf"{B}/enforcement/cases/([\w.%/-]+)/events", p)
             if m:
-                return self._send(Handler.cases.advance(unquote(m.group(1)), body))
+                cid = unquote(m.group(1))
+                out = Handler.cases.advance(cid, body)
+                # Queued here too, so the two backends behave the same way
+                # when an officer advances a case. api/notify.py composes the
+                # message; this only decides who gets it.
+                mine = next((mm for mm in Handler.notify.M.mines.values()
+                             if mm.get("mine_code") == out.get("subject_id")),
+                            None)
+                out["notified"] = 0
+                if mine:
+                    subj, text = notify.case_assigned(
+                        cid, out.get("state"), out.get("subject_id"),
+                        body.get("note"), body.get("actor"))
+                    out["notified"] = Handler.notify.queue(
+                        entity="enforcement.case", entity_id=cid,
+                        mine_id=mine["id"], subject=subj, body=text,
+                        actor=body.get("actor") or "preview")
+                return self._send(out)
         except cases_mod.CaseError as e:
             return self._send({"detail": str(e)}, 400)
         except Exception as e:                        # noqa: BLE001
             return self._send({"detail": f"{type(e).__name__}: {e}"}, 500)
 
         return self._send({"detail": "Not found"}, 404)
+
+
+def _parse_multipart(content_type, raw):
+    """
+    Form fields and files out of a multipart/form-data body.
+
+    email.parser rather than a hand-rolled split on the boundary: boundary
+    handling has edge cases (a boundary-like string inside a PDF, CRLF versus
+    LF, quoted filenames with semicolons) and getting them wrong on a parser
+    that accepts uploads is the kind of bug that is found by someone else.
+    The stdlib has one that is maintained; `cgi.FieldStorage`, which used to
+    be the obvious answer, was removed in Python 3.13.
+    """
+    import email
+    header = (f"Content-Type: {content_type}\r\nMIME-Version: 1.0\r\n\r\n")
+    msg = email.message_from_bytes(header.encode() + raw)
+    if not msg.is_multipart():
+        raise ValueError("body is not multipart")
+    fields, files = {}, []
+    for part in msg.walk():
+        if part.get_content_maintype() == "multipart":
+            continue
+        name = part.get_param("name", header="content-disposition")
+        filename = part.get_param("filename", header="content-disposition")
+        payload = part.get_payload(decode=True)
+        if filename:
+            files.append((name, filename, payload))
+        elif name:
+            fields[name] = (payload or b"").decode("utf-8", "replace")
+    return fields, files
 
 
 def _warn_if_static_bundle():
@@ -3897,6 +4587,9 @@ def main():
     Handler.cases = CaseApi(
         case_store.CaseStore(ROOT / "data" / "enforcement_cases.json"))
     Handler.storage = StorageApi(M)
+    Handler.filing = FilingApi(M)
+    Handler.exports = ExportApi(A, Handler)
+    Handler.notify = NotifyApi(M)
     Handler.queue = QueueApi(ROOT / "data" / "review_queue.json")
     Handler.calibration = CalibrationApi(
         ROOT / "data" / "calibration.json")

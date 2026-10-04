@@ -18,19 +18,25 @@ import hashlib
 import json
 import os
 import sys
+import tempfile
 from contextlib import contextmanager
 from decimal import Decimal
 from typing import Optional
 
 import psycopg
 from psycopg.rows import dict_row
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import (FastAPI, File, Form, HTTPException, Query, Request,
+                     UploadFile)
 from fastapi.middleware.cors import CORSMiddleware
 
 import identity
 import cases
 import objectstore
 import ocr
+import intake
+import returns as rtn
+import exports as xp
+import notify
 
 DSN = os.environ.get(
     "DATABASE_URL",
@@ -1105,14 +1111,28 @@ def grade_slippage(limit: int = 50):
     short-levied — computable to the rupee, per tonne, per consignment. This
     is a pure-arithmetic finding with no model in it, which is what makes it
     survivable in an appeal.
+
+    AT THE MINERAL'S OWN RATE. This multiplied every price gap by 0.14 —
+    coal's rate — for all ten minerals. Chromite is 15% and Manganese is 5%,
+    so both were wrong; and Limestone is not ad valorem at all, so its five
+    slippage rows carried a rupee figure for a shortfall that does not exist,
+    in the one view whose output is meant to survive an appeal. A per-unit
+    mineral's royalty does not move with the notified price, so the shortfall
+    is zero and the basis is reported alongside it rather than left implied.
     """
     return fetch("""
         SELECT s.analysis_id, s.mine_id, s.mine_code, s.mine_name, s.district,
                s.sampled_on, s.declared_grade, s.declared_band, s.assayed_value,
                s.analysed_grade, s.declared_price, s.analysed_price,
                s.price_gap_per_t, s.lab,
-               ROUND((s.price_gap_per_t * 0.14)::numeric, 2) AS royalty_short_per_t
+               mn.royalty_basis,
+               ROUND((s.price_gap_per_t
+                      * CASE WHEN mn.royalty_basis = 'ad_valorem'
+                             THEN COALESCE(mn.royalty_pct, 0) ELSE 0 END
+                      / 100.0)::numeric, 2) AS royalty_short_per_t
         FROM revenue.v_grade_slippage s
+        JOIN mine_master.mine m     ON m.id = s.mine_id
+        JOIN mine_master.mineral mn ON mn.id = m.mineral_id
         ORDER BY s.price_gap_per_t DESC, s.sampled_on DESC
         LIMIT %s
     """, (limit,))
@@ -3012,9 +3032,12 @@ def enforcement_cases(state: Optional[str] = None,
                       limit: int = Query(200, ge=1, le=1000)):
     rows = fetch("""
         SELECT * FROM enforcement.v_case_summary
-        WHERE (%s IS NULL OR state = %s)
-          AND (%s IS NULL OR subject_id = %s)
-          AND (%s IS NULL OR assigned_to = %s)
+        -- The casts are load-bearing; see the note on enforcement_audit.
+        -- Unfiltered -- which is how the portal opens this page -- all three
+        -- parameters are NULL and PostgreSQL cannot type them.
+        WHERE (%s::text IS NULL OR state = %s::text)
+          AND (%s::text IS NULL OR subject_id = %s::text)
+          AND (%s::text IS NULL OR assigned_to = %s::text)
         ORDER BY opened_at DESC
         LIMIT %s
     """, (state, state, subject_id, subject_id, assigned_to, assigned_to,
@@ -3053,7 +3076,12 @@ def enforcement_audit(case_id: Optional[str] = None,
                occurred_at, prev_hash, row_hash
         FROM governance.audit_log
         WHERE entity = 'enforcement.case'
-          AND (%s IS NULL OR entity_id = %s)
+          -- Cast required. Unfiltered, both parameters are NULL, and
+          -- PostgreSQL cannot infer a type for `$1 IS NULL` on its own --
+          -- it raises "could not determine data type of parameter $1" and
+          -- the route 500s for every caller who did not pass a case_id,
+          -- which is the portal's default view of the audit trail.
+          AND (%s::text IS NULL OR entity_id = %s::text)
         ORDER BY id DESC
         LIMIT %s
     """, (case_id, case_id, limit))}
@@ -3190,8 +3218,25 @@ async def enforcement_advance_case(case_id: str, request: Request):
                     row["evidence"], sort_keys=True,
                     separators=(",", ":")).encode()).hexdigest(),
             })))
+
+            # Told, in the same transaction as the move. See _queue().
+            cur.execute("SELECT id FROM mine_master.mine WHERE mine_code = %s",
+                        (row["subject_id"],))
+            subject_mine = cur.fetchone()
+            notified = 0
+            if subject_mine:
+                subj, text = notify.case_assigned(
+                    case_id, to_state, row["subject_id"], note, actor)
+                notified = _queue(
+                    cur, entity="enforcement.case", entity_id=case_id,
+                    mine_id=subject_mine["id"], subject=subj, body=text,
+                    actor=actor)
         conn.commit()
     row["actor_is_unverified"] = not identity.ENABLED
+    # Said out loud. An officer who advances a case and is told nothing about
+    # who was notified has to assume somebody was, which is the assumption
+    # this whole schema exists to stop being necessary.
+    row["notified"] = notified
     return row
 
 
@@ -3274,6 +3319,520 @@ def document_file(document_id: int):
         })
 
 
+def _mine_or_404(cur, mine_code):
+    """
+    Resolve a mine code through the policies, not around them.
+
+    Out of scope and nonexistent deliberately give the same answer: telling an
+    officer which codes exist in districts they cannot read is itself a leak,
+    and a smaller one is still one.
+    """
+    cur.execute("SELECT id, mine_code, mine_name FROM mine_master.mine "
+                "WHERE mine_code = %s", (mine_code,))
+    mine = cur.fetchone()
+    if mine is None:
+        raise HTTPException(404, f"no mine {mine_code!r} in your districts")
+    return mine
+
+
+def _file_returns(rows, entry_mode, actor):
+    """
+    Write a batch of monthly returns, all of them or none.
+
+    ALL OR NONE IS THE POINT. A bulk upload of twelve months that files seven
+    and reports five failures leaves the register in a state nobody chose, and
+    the clerk cannot tell which months to re-file without reading the whole
+    response. A register takes the filing or refuses it.
+    """
+    filed = []
+    with db() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT set_config('minewatch.actor', %s, false)",
+                        (actor,))
+            for row in rows:
+                where = (f" (row {row['_row']})" if row.get("_row") else "")
+                try:
+                    r = rtn.validate_return(row)
+                except rtn.ReturnError as e:
+                    raise HTTPException(400, f"{e}{where}")
+                mine = _mine_or_404(cur, r["mine_code"])
+                try:
+                    cur.execute("""
+                        INSERT INTO operations.production_period
+                            (mine_id, period_start, period_end, rom_tonne,
+                             ob_removed_cum, beneficiated_tonne,
+                             closing_stock_t, working_days, entry_mode,
+                             created_by)
+                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                        RETURNING *
+                    """, (mine["id"], r["period_start"], r["period_end"],
+                          r["rom_tonne"], r["ob_removed_cum"],
+                          r["beneficiated_tonne"], r["closing_stock_t"],
+                          r["working_days"], entry_mode, actor))
+                except psycopg.errors.UniqueViolation:
+                    # The register already holds that month. Correcting a
+                    # filed return is a revision workflow and there is not
+                    # one; saying so is better than overwriting.
+                    raise HTTPException(
+                        409, f"a return for {r['mine_code']} beginning "
+                             f"{r['period_start']} has already been filed"
+                             f"{where}; this platform does not overwrite a "
+                             f"filed return")
+                except psycopg.errors.InsufficientPrivilege:
+                    raise HTTPException(
+                        403, f"{r['mine_code']} is outside your districts{where}")
+                except psycopg.errors.CheckViolation as e:
+                    raise HTTPException(400, str(e).split("\n")[0] + where)
+                out = cur.fetchone()
+                out["mine_code"] = mine["mine_code"]
+                filed.append(out)
+
+            cur.execute("""
+                INSERT INTO governance.audit_log
+                       (actor, action, entity, entity_id, after_value)
+                VALUES (%s, 'production.file', 'operations.production_period',
+                        %s, %s::jsonb)
+            """, (actor, ",".join(str(f["id"]) for f in filed),
+                  json.dumps({"entry_mode": entry_mode, "returns": len(filed),
+                              "mines": sorted({f["mine_code"] for f in filed}),
+                              "periods": sorted({str(f["period_start"])
+                                                 for f in filed})})))
+        conn.commit()
+    return {"filed": len(filed), "entry_mode": entry_mode, "returns": filed,
+            "actor_is_unverified": not identity.ENABLED}
+
+
+@app.post("/api/v1/production", status_code=201)
+async def production_file(request: Request):
+    """
+    File monthly production returns. One object, or a list of them.
+
+    The figures land in operations.production_period, which
+    v_stripping_anomaly, v_despatch_reconciliation and revenue.v_demand_basis
+    all read -- so a return filed here is a royalty demand that can be raised
+    and an anomaly that can be detected, rather than a number in a form.
+    """
+    actor = _actor()
+    body = await request.json()
+    rows = body if isinstance(body, list) else [body]
+    if not isinstance(rows, list) or not rows or \
+            not all(isinstance(r, dict) for r in rows):
+        raise HTTPException(400, "send a return object, or a list of them")
+    if len(rows) > rtn.MAX_ROWS:
+        raise HTTPException(400, f"more than {rtn.MAX_ROWS} returns in one "
+                                 f"request; split it")
+    return _file_returns(rows, "form" if len(rows) == 1 else "api", actor)
+
+
+@app.post("/api/v1/production/bulk", status_code=201)
+async def production_bulk(file: UploadFile = File(...)):
+    """
+    The same filing, from the spreadsheet a department already keeps.
+
+    CSV and .xlsx, because "export to CSV first" is a step that gets skipped
+    and a column that gets mangled. Headings are matched case- and
+    separator-insensitively against api/returns.py's table, and an unknown
+    heading is REFUSED by name rather than ignored -- a misspelt "rom_tonnes"
+    that silently files zeros is the failure this is written against.
+    """
+    actor = _actor()
+    name = (file.filename or "").lower()
+    if not name.endswith((".csv", ".xlsx")):
+        raise HTTPException(400, "upload a .csv or .xlsx file")
+    data = await file.read(rtn.MAX_ROWS * 2000)
+    if not data:
+        raise HTTPException(400, "the upload is empty")
+    try:
+        rows = (rtn.rows_from_csv(data) if name.endswith(".csv")
+                else rtn.rows_from_xlsx(data))
+    except rtn.ReturnError as e:
+        raise HTTPException(400, str(e))
+    return _file_returns(rows, "bulk_upload", actor)
+
+
+@app.get("/api/v1/revenue/demands")
+def revenue_demands(mine_code: Optional[str] = None,
+                    unpaid_only: bool = False,
+                    limit: int = Query(200, ge=1, le=2000)):
+    """
+    Raised demands, with what has been paid against each.
+
+    THE PAYMENT ROUTE NEEDS AN ID AND NOTHING ELSE RETURNED ONE. A demand is
+    identified by its id, the portal has to let an officer pick one, and
+    /mines/{id} carries only the per-mine totals from revenue.v_outstanding.
+    Without this, recording a payment meant knowing a number that was not on
+    any screen.
+
+    Outstanding is computed here rather than stored, because a stored balance
+    is a second copy of the payment rows that can disagree with them.
+    """
+    return {"demands": fetch("""
+        SELECT d.id, d.mine_id, m.mine_code, m.mine_name, mn.name AS mineral,
+               mn.royalty_basis, d.period_start, d.period_end, d.quantity_t,
+               d.basic_price, d.royalty_pct, d.royalty_amount, d.dmf_amount,
+               d.nmet_amount, d.cess_amount, d.total_due, d.due_date,
+               COALESCE(p.paid, 0) AS paid,
+               ROUND(d.total_due - COALESCE(p.paid, 0), 2) AS outstanding,
+               (d.due_date < CURRENT_DATE
+                AND COALESCE(p.paid, 0) < d.total_due) AS overdue
+        FROM revenue.royalty_demand d
+        JOIN mine_master.mine m     ON m.id = d.mine_id
+        JOIN mine_master.mineral mn ON mn.id = m.mineral_id
+        LEFT JOIN (SELECT demand_id, SUM(paid_amount) AS paid
+                     FROM revenue.payment GROUP BY demand_id) p
+               ON p.demand_id = d.id
+        WHERE (%s::text IS NULL OR m.mine_code = %s::text)
+          AND (NOT %s OR COALESCE(p.paid, 0) < d.total_due)
+        ORDER BY d.due_date DESC, d.id DESC
+        LIMIT %s
+    """, (mine_code, mine_code, unpaid_only, limit))}
+
+
+@app.post("/api/v1/revenue/demands/generate", status_code=201)
+async def revenue_generate_demands(request: Request):
+    """
+    Raise the royalty demands a mine's filed production implies.
+
+    THE ARITHMETIC IS NOT HERE AND MUST NOT BE. revenue.v_demand_basis in
+    db/01_schema.sql is the one definition of what a quarter owes -- ad
+    valorem on the notified price of the declared band or a flat rate per
+    unit, DMF and NMET riding on royalty, a flat per-unit cess -- and
+    data/generate_seed.py fills the table from the same view. A copy of that
+    CASE expression in this handler is DECISIONS.md D5 for the third time.
+
+    Already-raised quarters are reported, not re-raised: a demand that has
+    been served is a demand.
+    """
+    actor = _actor()
+    body = await request.json()
+    mine_code = str((body or {}).get("mine_code") or "").strip()
+    if not mine_code:
+        raise HTTPException(400, "mine_code is required")
+    quarter = (body or {}).get("quarter_start")
+    q_start = None
+    if quarter:
+        try:
+            q_start = rtn.quarter_of(dt.date.fromisoformat(str(quarter)))[0]
+        except ValueError:
+            raise HTTPException(400, f"quarter_start {quarter!r} is not a date")
+
+    with db() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT set_config('minewatch.actor', %s, false)",
+                        (actor,))
+            mine = _mine_or_404(cur, mine_code)
+            cur.execute("""
+                SELECT period_start FROM revenue.royalty_demand
+                WHERE mine_id = %s
+            """, (mine["id"],))
+            already = {r["period_start"] for r in cur.fetchall()}
+            notified = 0
+            try:
+                cur.execute("""
+                    INSERT INTO revenue.royalty_demand
+                        (mine_id, period_start, period_end, quantity_t,
+                         grade_id, basic_price, royalty_pct, royalty_amount,
+                         dmf_amount, nmet_amount, cess_amount, total_due,
+                         due_date)
+                    SELECT mine_id, period_start, period_end, quantity_t,
+                           grade_id, basic_price, royalty_pct, royalty_amount,
+                           dmf_amount, nmet_amount, cess_amount, total_due,
+                           due_date
+                    FROM revenue.v_demand_basis
+                    WHERE mine_id = %s
+                      AND (%s::date IS NULL OR period_start = %s::date)
+                      AND period_start NOT IN (
+                            SELECT period_start FROM revenue.royalty_demand
+                             WHERE mine_id = %s)
+                    ORDER BY period_start
+                    RETURNING *
+                """, (mine["id"], q_start, q_start, mine["id"]))
+            except psycopg.errors.InsufficientPrivilege:
+                raise HTTPException(
+                    403, f"{mine_code} is outside your districts")
+            raised = cur.fetchall()
+
+            # A quarter whose demand was raised before all its returns were
+            # filed. The UNIQUE constraint means the demand cannot be
+            # re-raised and nothing re-opens it, so those tonnes are simply
+            # never charged -- a revenue leak that is invisible unless
+            # something looks for it. A supplementary-demand workflow is a
+            # decision, not a handler; until there is one this at least
+            # refuses to be quiet about it.
+            cur.execute("""
+                SELECT d.period_start, d.quantity_t AS demanded_t,
+                       b.quantity_t AS filed_t,
+                       ROUND(b.quantity_t - d.quantity_t, 2) AS uncharged_t
+                FROM revenue.royalty_demand d
+                JOIN revenue.v_demand_basis b
+                  ON b.mine_id = d.mine_id AND b.period_start = d.period_start
+                WHERE d.mine_id = %s AND b.quantity_t > d.quantity_t
+                ORDER BY d.period_start
+            """, (mine["id"],))
+            understated = cur.fetchall()
+
+            if raised:
+                cur.execute("""
+                    INSERT INTO governance.audit_log
+                           (actor, action, entity, entity_id, after_value)
+                    VALUES (%s, 'revenue.demand.raise',
+                            'revenue.royalty_demand', %s, %s::jsonb)
+                """, (actor, ",".join(str(d["id"]) for d in raised),
+                      json.dumps({
+                          "mine_code": mine["mine_code"],
+                          "quarters": [str(d["period_start"]) for d in raised],
+                          "total_due": str(sum(d["total_due"] for d in raised)),
+                      })))
+
+                # One message per demand, not one per batch: a quarter is what
+                # falls due, and a single "3 demands raised" note gives an
+                # officer nothing to diarise.
+                for d in raised:
+                    subj, text = notify.demand_due(
+                        mine["mine_code"], d["period_start"], d["total_due"],
+                        d["due_date"], d["total_due"])
+                    notified += _queue(
+                        cur, entity="revenue.royalty_demand",
+                        entity_id=d["id"], mine_id=mine["id"],
+                        subject=subj, body=text, actor=actor)
+        conn.commit()
+
+    return {"mine_code": mine["mine_code"], "raised": len(raised),
+            "demands": raised,
+            "already_raised": sorted(str(p) for p in already),
+            "understated": understated,
+            "notified": notified,
+            "actor_is_unverified": not identity.ENABLED}
+
+
+@app.post("/api/v1/revenue/payments", status_code=201)
+async def revenue_record_payment(request: Request):
+    """
+    Record a payment against a raised demand. Recording, not taking: this
+    platform never touches money, and the treasury reference is the evidence.
+    """
+    actor = _actor()
+    try:
+        pay = rtn.validate_payment(await request.json())
+    except rtn.ReturnError as e:
+        raise HTTPException(400, str(e))
+
+    with db() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT set_config('minewatch.actor', %s, false)",
+                        (actor,))
+            cur.execute("""
+                SELECT d.id, d.mine_id, d.total_due, d.due_date, m.mine_code,
+                       COALESCE((SELECT SUM(paid_amount) FROM revenue.payment p
+                                  WHERE p.demand_id = d.id), 0) AS paid
+                FROM revenue.royalty_demand d
+                JOIN mine_master.mine m ON m.id = d.mine_id
+                WHERE d.id = %s
+            """, (pay["demand_id"],))
+            demand = cur.fetchone()
+            if demand is None:
+                raise HTTPException(
+                    404, f"no demand {pay['demand_id']} in your districts")
+            try:
+                cur.execute("""
+                    INSERT INTO revenue.payment
+                        (demand_id, paid_amount, paid_on, txn_ref)
+                    VALUES (%s, %s, %s, %s) RETURNING *
+                """, (pay["demand_id"], pay["paid_amount"], pay["paid_on"],
+                      pay["txn_ref"]))
+            except psycopg.errors.InsufficientPrivilege:
+                raise HTTPException(
+                    403, f"demand {pay['demand_id']} is outside your districts")
+            row = cur.fetchone()
+
+            cur.execute("""
+                INSERT INTO governance.audit_log
+                       (actor, action, entity, entity_id, after_value)
+                VALUES (%s, 'revenue.payment.record', 'revenue.payment', %s,
+                        %s::jsonb)
+            """, (actor, str(row["id"]), json.dumps({
+                "demand_id": pay["demand_id"],
+                "mine_code": demand["mine_code"],
+                "paid_amount": str(pay["paid_amount"]),
+                "paid_on": str(pay["paid_on"]),
+                "txn_ref": pay["txn_ref"]})))
+        conn.commit()
+
+    outstanding = float(demand["total_due"]) - float(demand["paid"]) \
+        - pay["paid_amount"]
+    row["mine_code"] = demand["mine_code"]
+    row["total_due"] = demand["total_due"]
+    row["outstanding_after"] = round(outstanding, 2)
+    # Said plainly rather than left for the caller to work out, because
+    # "settled" and "short by eleven rupees" look identical in a 201.
+    row["settles_the_demand"] = outstanding <= 0
+    row["actor_is_unverified"] = not identity.ENABLED
+    return row
+
+
+@app.post("/api/v1/documents", status_code=201)
+async def document_upload(file: UploadFile = File(...),
+                          mine_code: str = Form(...),
+                          category: str = Form(...),
+                          title: str = Form(...),
+                          valid_until: Optional[str] = Form(None)):
+    """
+    File a document against a mine.
+
+    THE ORDER OF OPERATIONS IS THE DESIGN. The rows go in first, inside a
+    transaction, and the bytes are written last, before the commit. Put the
+    bytes first and a failed INSERT -- an officer uploading into a district
+    they cannot read, say -- leaves an object nobody can reach and nothing
+    refers to, and api/objectstore.py has no delete to tidy it with, on
+    purpose: an evidence store that can remove objects is an evidence store
+    that can be made to. This way the only lost race is a store write that
+    succeeds and a commit that then fails, which leaves an orphan object and
+    no false record, rather than a record pointing at nothing.
+
+    WHAT THE DATABASE DECIDES, NOT THIS HANDLER. The mine lookup goes through
+    the same policies as every other read, so a mine outside the caller's
+    districts is simply not found -- and db/06_document_intake.sql's INSERT
+    policy refuses the write as well, so the handler could be wrong about the
+    lookup and the row still would not land.
+    """
+    actor = _actor()
+    if _STORE is None:
+        raise HTTPException(503, f"no object store is configured: {_STORE_ERROR}")
+
+    category = (category or "").strip()
+    title = (title or "").strip()
+    if not category or not title:
+        raise HTTPException(400, "category and title are both required")
+    if len(category) > 120 or len(title) > 300:
+        raise HTTPException(400, "category or title is implausibly long")
+
+    valid = None
+    if valid_until:
+        try:
+            valid = dt.date.fromisoformat(valid_until.strip())
+        except ValueError:
+            raise HTTPException(400, f"valid_until {valid_until!r} is not a "
+                                     f"date in YYYY-MM-DD form")
+
+    try:
+        ext, media = intake.validate(file.filename, None)
+    except intake.IntakeError as e:
+        raise HTTPException(400, str(e))
+
+    # Streamed to disk with a running cap rather than read into memory: the
+    # limit has to stop a 2 GB upload before it is in RAM, not after.
+    tmp = tempfile.NamedTemporaryFile(suffix=ext, delete=False)
+    size = 0
+    try:
+        try:
+            while True:
+                chunk = await file.read(1024 * 1024)
+                if not chunk:
+                    break
+                size += len(chunk)
+                if size > intake.MAX_BYTES:
+                    raise HTTPException(
+                        413, f"the upload exceeds the "
+                             f"{intake.MAX_BYTES}-byte limit")
+                tmp.write(chunk)
+        finally:
+            tmp.close()
+        if size == 0:
+            raise HTTPException(400, "the upload is empty")
+
+        try:
+            read = intake.read(tmp.name, ext)
+        except intake.IntakeError as e:
+            raise HTTPException(400, str(e))
+
+        with db() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT set_config('minewatch.actor', %s, false)",
+                            (actor,))
+                mine = _mine_or_404(cur, mine_code)
+
+                cur.execute("""
+                    SELECT COALESCE(max(version), 0) + 1 AS next
+                    FROM documents.document
+                    WHERE mine_id = %s AND category = %s AND title = %s
+                """, (mine["id"], category, title))
+                version = cur.fetchone()["next"]
+
+                # The id is reserved before the key is built because the key
+                # names it, and nothing may ever rewrite object_key.
+                cur.execute("SELECT nextval('documents.document_id_seq') AS id")
+                doc_id = cur.fetchone()["id"]
+                try:
+                    key = objectstore.key_for(mine_code=mine["mine_code"],
+                                              document_id=doc_id,
+                                              version=version,
+                                              filename=file.filename)
+                except objectstore.KeyError_ as e:
+                    raise HTTPException(400, str(e))
+
+                try:
+                    cur.execute("""
+                        INSERT INTO documents.document
+                            (id, mine_id, category, title, object_key, version,
+                             status, valid_until, page_count, ocr_status,
+                             ocr_engine, uploaded_by)
+                        VALUES (%s, %s, %s, %s, %s, %s, 'pending_approval',
+                                %s, %s, %s, %s, %s)
+                        RETURNING *
+                    """, (doc_id, mine["id"], category, title, key, version,
+                          valid, read["page_count"], read["ocr_status"],
+                          read["ocr_engine"], actor))
+                except psycopg.errors.InsufficientPrivilege:
+                    # The INSERT policy, not the lookup. Reached only if the
+                    # two ever disagree, which is why it is not an assertion.
+                    raise HTTPException(
+                        403, f"mine {mine_code!r} is outside your districts")
+                row = cur.fetchone()
+
+                for pg in read["pages"]:
+                    cur.execute("""
+                        INSERT INTO documents.document_page
+                            (document_id, page_no, text, ocr_confidence)
+                        VALUES (%s, %s, %s, %s)
+                    """, (doc_id, pg["page_no"], pg["text"],
+                          pg["ocr_confidence"]))
+
+                cur.execute("""
+                    INSERT INTO governance.audit_log
+                           (actor, action, entity, entity_id, after_value)
+                    VALUES (%s, 'document.file', 'documents.document', %s,
+                            %s::jsonb)
+                """, (actor, str(doc_id), json.dumps({
+                    "document_id": doc_id, "mine_code": mine["mine_code"],
+                    "category": category, "title": title, "version": version,
+                    "object_key": key, "bytes": size,
+                    "sha256": objectstore.sha256_of(tmp.name),
+                    "ocr_status": read["ocr_status"]})))
+
+            # Last, and still inside the transaction.
+            try:
+                stored = _STORE.put(key, tmp.name)
+            except objectstore.ObjectStoreError as e:
+                conn.rollback()
+                raise HTTPException(502, f"the document was not stored: {e}")
+            conn.commit()
+    finally:
+        try:
+            os.unlink(tmp.name)
+        except OSError:
+            pass
+
+    row["bytes"] = stored["bytes"]
+    row["sha256"] = stored["sha256"]
+    row["media_type"] = media
+    row["pages_stored"] = read["page_count"]
+    # Why it is not searchable, when it is not. An officer who uploads a scan
+    # and is told nothing will assume the search covers it.
+    row["note"] = read["note"]
+    row["actor_is_unverified"] = not identity.ENABLED
+    return row
+
+
 @app.get("/api/v1/enforcement/review-queue")
 def enforcement_review_queue(state: Optional[str] = None,
                              limit: int = Query(100, ge=1, le=1000)):
@@ -3315,27 +3874,18 @@ def enforcement_review_queue(state: Optional[str] = None,
     }
 
 
-@app.get("/api/v1/detector/calibration")
-def detector_calibration():
-    """
-    How well the detector separates mining from everything else.
-
-    The measurement lives in data/calibration.json because it is produced by
-    running real scenes, not by querying the database. Served so the figure
-    that qualifies every satellite finding is reachable from the same place
-    the findings are.
-    """
+def _calibration_doc(filename, how):
     path = os.path.join(os.path.dirname(os.path.dirname(__file__)),
-                        "data", "calibration.json")
+                        "data", filename)
     try:
         with open(path, encoding="utf-8") as fh:
             doc = json.load(fh)
     except (OSError, ValueError):
         return {"measured": False,
-                "note": ("data/calibration.json does not exist. Run "
-                         "`python data/calibrate.py`. Until then the "
-                         "detector's discriminating power on this ground is "
-                         "unmeasured, which is not the same as good.")}
+                "note": (f"data/{filename} does not exist. Run `{how}`. Until "
+                         f"then the detector's discriminating power on this "
+                         f"ground is unmeasured, which is not the same as "
+                         f"good.")}
     s = doc.get("summary") or {}
     at = s.get("interpreted_at_threshold")
     row = next((r for r in (s.get("by_threshold") or [])
@@ -3354,3 +3904,264 @@ def detector_calibration():
         "control_bias": doc.get("control_bias"),
         "by_threshold": s.get("by_threshold") or [],
     }
+
+
+@app.get("/api/v1/detector/calibration")
+def detector_calibration():
+    """
+    How well each detector separates mining from everything else.
+
+    The measurement lives in data/calibration*.json because it is produced by
+    running real scenes, not by querying the database. Served so the figure
+    that qualifies every satellite finding is reachable from the same place
+    the findings are.
+
+    BOTH SENSORS, BECAUSE THEY DISAGREE ABOUT WHICH GROUND IS READABLE, and
+    that disagreement is the useful part. Optical cannot interpret Ib Valley
+    -- nothing on its mapped workings changed across the window -- and radar
+    separates there at 5.2x. Neither can interpret Ramagundam, because the
+    irrigated Godavari valley saturates both controls. Reporting a single
+    headline figure would hide which of those is which.
+    """
+    optical = _calibration_doc("calibration.json", "python data/calibrate.py")
+    sar = _calibration_doc("calibration_sar.json",
+                           "python data/calibrate.py --sar")
+    doc_path = os.path.join(os.path.dirname(os.path.dirname(__file__)),
+                            "data", "calibration.json")
+    try:
+        with open(doc_path, encoding="utf-8") as fh:
+            doc = json.load(fh)
+    except (OSError, ValueError):
+        return {**optical, "sensors": {"optical": optical, "sar": sar}}
+    s = doc.get("summary") or {}
+    at = s.get("interpreted_at_threshold")
+    row = next((r for r in (s.get("by_threshold") or [])
+                if r["threshold"] == at), None)
+    return {
+        "measured": True,
+        "generated": doc.get("generated"),
+        "window": doc.get("window"),
+        "threshold_in_use": s.get("current_default"),
+        "at_threshold": row,
+        "best_by_worst_case": s.get("best_by_worst_case_separation"),
+        "interpretable_aois": s.get("interpretable_aois"),
+        "usable_aois": s.get("usable_aois"),
+        "set_aside": s.get("set_aside") or [],
+        "control": doc.get("control"),
+        "control_bias": doc.get("control_bias"),
+        "by_threshold": s.get("by_threshold") or [],
+        # The optical figures stay at the top level so every existing client
+        # keeps working; the radar ones arrive beside them rather than
+        # replacing anything.
+        "sensors": {"optical": optical, "sar": sar},
+    }
+
+
+# ======================================================================
+# Export
+#
+# WHY THE REGISTRY CALLS THE HANDLERS. Each entry below is the function that
+# already serves that dataset over HTTP, so an export cannot drift from what
+# the portal shows: there is no second query, no second filter and no second
+# idea of which rows are in scope. The handlers go through db(), so an export
+# is scoped to the officer asking for it exactly as the screen is.
+# ======================================================================
+
+SPATIAL_EXPORTS = {
+    # bbox is explicit. Calling a FastAPI handler directly does not unwrap its
+    # defaults, so an omitted Query(None, ...) parameter arrives as the Query
+    # OBJECT and the handler fails on it -- "'Query' object has no attribute
+    # 'split'". Every parameter a registry entry does not want is passed as
+    # None rather than left to a default that is only a default over HTTP.
+    "mines":       (lambda: mines_geojson(bbox=None),
+                    "mine boundaries, current version"),
+    "pits":        (pits_geojson,            "worked pit outlines"),
+    "dumps":       (dumps_geojson,           "overburden dumps"),
+    "subsidence":  (subsidence_geojson,      "subsidence zones (needs clearance)"),
+    "change":      (change_geojson,          "detected change polygons"),
+    "imported":    (imported_layer,          "boundaries imported from OSM"),
+    "real-sites":  (real_sites_layer,        "real monitored sites"),
+}
+
+TABULAR_EXPORTS = {
+    "demands":        (lambda: revenue_demands(limit=2000)["demands"],
+                       "royalty demands with what has been paid"),
+    "grade-slippage": (lambda: grade_slippage(limit=2000),
+                       "declared grade below third-party analysis"),
+    "watchlist":      (lambda: risk_watchlist(limit=2000),
+                       "mines ranked by risk"),
+    "cases":          (lambda: enforcement_cases(limit=1000)["cases"],
+                       "enforcement cases and their state"),
+}
+
+
+def _queue(cur, *, entity, entity_id, mine_id, subject, body, actor,
+           channel="email"):
+    """
+    One row per officer who should be told, written inside the caller's
+    transaction.
+
+    IN THE SAME TRANSACTION AS THE THING IT IS ABOUT, deliberately. A case
+    that advanced and a notification that did not get queued is the silent
+    half of the problem this platform exists for; rolling both back together
+    means an officer never believes somebody was told when nobody was.
+
+    Nothing is SENT here. Delivery is POST /api/v1/notifications/dispatch, so
+    advancing a case never waits on somebody else's mail server.
+    """
+    if mine_id is None:
+        return 0
+    cur.execute("""
+        SELECT username, email, phone FROM governance.v_notify_recipients
+        WHERE mine_id = %s
+    """, (mine_id,))
+    people = cur.fetchall()
+    for who in people:
+        to = who["email"] if channel == "email" else who["phone"]
+        cur.execute("""
+            INSERT INTO governance.notification
+                (channel, recipient, entity, entity_id, mine_id, subject,
+                 body, queued_by)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+        """, (channel, to or "", entity, str(entity_id), mine_id, subject,
+              body, actor))
+    return len(people)
+
+
+@app.get("/api/v1/notifications/status")
+def notifications_status():
+    return notify.status()
+
+
+@app.get("/api/v1/notifications")
+def notifications_list(state: Optional[str] = None,
+                       entity: Optional[str] = None,
+                       limit: int = Query(200, ge=1, le=2000)):
+    """
+    What this platform has told whom. Scoped like everything else: a message
+    about another district's mine is not readable here, because its body
+    quotes the finding.
+    """
+    rows = fetch("""
+        SELECT n.id, n.channel, n.recipient, n.entity, n.entity_id, n.mine_id,
+               m.mine_code, n.subject, n.state, n.backend, n.queued_at,
+               n.queued_by, n.attempted_at, n.detail
+        FROM governance.notification n
+        LEFT JOIN mine_master.mine m ON m.id = n.mine_id
+        WHERE (%s::text IS NULL OR n.state = %s::text)
+          AND (%s::text IS NULL OR n.entity = %s::text)
+        ORDER BY n.id DESC
+        LIMIT %s
+    """, (state, state, entity, entity, limit))
+    by_state = {r["state"]: r["n"] for r in fetch(
+        "SELECT state, count(*) AS n FROM governance.notification "
+        "GROUP BY state")}
+    return {"notifications": rows, "by_state": by_state,
+            "delivery": notify.status()}
+
+
+@app.post("/api/v1/notifications/dispatch")
+def notifications_dispatch(limit: int = Query(50, ge=1, le=500)):
+    """
+    Attempt every queued message, and record what happened to each.
+
+    THIS IS NOT A RETRY LOOP. One attempt per call; a message that failed
+    stays failed with the reason on the row, and re-queuing is a decision
+    somebody makes after reading why. A platform that retried silently would
+    turn a wrong address into a thousand log lines and no information.
+    """
+    actor = _actor()
+    attempted = {"sent": 0, "failed": 0, "unsendable": 0}
+    with db() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT set_config('minewatch.actor', %s, false)",
+                        (actor,))
+            cur.execute("""
+                SELECT id, channel, recipient, subject, body
+                FROM governance.notification
+                WHERE state = 'queued' ORDER BY id LIMIT %s
+            """, (limit,))
+            for n in cur.fetchall():
+                state, backend, detail = notify.deliver(
+                    n["recipient"], n["subject"], n["body"], n["channel"])
+                attempted[state] = attempted.get(state, 0) + 1
+                cur.execute("""
+                    UPDATE governance.notification
+                       SET state = %s, backend = %s, attempted_at = now(),
+                           detail = %s
+                     WHERE id = %s
+                """, (state, backend, detail, n["id"]))
+        conn.commit()
+    return {"attempted": sum(attempted.values()), **attempted,
+            "delivery": notify.status()}
+
+@app.get("/api/v1/export/datasets")
+def export_datasets():
+    """What can be exported, in which formats, and what each one is."""
+    return {
+        "formats": list(xp.FORMATS),
+        "spatial_only": list(xp.SPATIAL_ONLY),
+        "datasets": (
+            [{"name": n, "kind": "spatial", "about": a,
+              "formats": list(xp.FORMATS)}
+             for n, (_f, a) in sorted(SPATIAL_EXPORTS.items())]
+            + [{"name": n, "kind": "tabular", "about": a,
+                "formats": [f for f in xp.FORMATS
+                            if f not in xp.SPATIAL_ONLY and f != "geojson"]}
+               for n, (_f, a) in sorted(TABULAR_EXPORTS.items())]),
+        "note": ("Shapefile is not offered. It is still what most Indian "
+                 "government GIS exchanges use, so this is a real gap: it "
+                 "needs a binary writer and a DBF sidecar with a "
+                 "10-character field-name limit, and GeoPackage is the format "
+                 "OGC published to replace it."),
+    }
+
+
+@app.get("/api/v1/export/{dataset}.{fmt}")
+def export_dataset(dataset: str, fmt: str):
+    from fastapi.responses import Response
+
+    fmt = fmt.lower()
+    if fmt not in xp.FORMATS:
+        raise HTTPException(400, f"{fmt!r} is not a format this platform "
+                                 f"writes; try {', '.join(xp.FORMATS)}")
+    spatial = dataset in SPATIAL_EXPORTS
+    if not spatial and dataset not in TABULAR_EXPORTS:
+        raise HTTPException(
+            404, f"{dataset!r} is not an exportable dataset; "
+                 f"GET /api/v1/export/datasets lists them")
+    if not spatial and fmt in xp.SPATIAL_ONLY:
+        raise HTTPException(
+            400, f"{dataset} has no geometry, so it cannot be written as "
+                 f"{fmt}. Try csv or xlsx.")
+
+    produce = (SPATIAL_EXPORTS if spatial else TABULAR_EXPORTS)[dataset][0]
+    data = produce()
+
+    try:
+        if fmt == "geojson":
+            if not spatial:
+                raise HTTPException(400, f"{dataset} has no geometry")
+            body = json.dumps(data, default=str).encode()
+        elif fmt == "kml":
+            body = xp.to_kml(data, name=f"MineWatch — {dataset}")
+        elif fmt == "gpkg":
+            body = xp.to_gpkg(data, table=dataset.replace("-", "_"))
+        else:
+            rows = xp.flatten(data) if spatial else data
+            body = (xp.to_csv(rows) if fmt == "csv"
+                    else xp.to_xlsx(rows, sheet=dataset))
+    except xp.ExportError as e:
+        raise HTTPException(400, str(e))
+
+    stamp = dt.date.today().isoformat()
+    return Response(
+        content=body, media_type=xp.MEDIA[fmt],
+        headers={
+            "Content-Disposition":
+                f'attachment; filename="minewatch-{dataset}-{stamp}.{fmt}"',
+            # An export is a snapshot of a register that changes. Caching one
+            # is how two officers compare figures from different days and
+            # conclude the platform disagrees with itself.
+            "Cache-Control": "no-store",
+        })

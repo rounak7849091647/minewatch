@@ -48,9 +48,18 @@ jobs:
         # it without the raster stack -- and a check that skipped itself
         # when an import failed would pass vacuously, which is the one thing
         # this ladder is built not to do.
+        #
+        # THE API'S OWN DEPENDENCIES COME FROM api/requirements.txt, not from
+        # a list repeated here. They were listed by hand in all three jobs
+        # until adding python-multipart to the file and not to two of the
+        # lines broke both of them at once: FastAPI raises "Form data
+        # requires python-multipart to be installed" the moment a route
+        # declares a form field, so the API would not start at all. A
+        # dependency list copied three times drifts on the first change.
+        # Only what the CHECKS need beyond the API is named below.
         run: >
-          pip install shapely sqlglot fastapi httpx "psycopg[binary]"
-          numpy rasterio pyproj
+          pip install -r api/requirements.txt
+          shapely sqlglot httpx numpy rasterio pyproj
 
       - name: Seed is internally consistent
         # Geometry closure, self-intersection, and the reverse check: every
@@ -90,6 +99,35 @@ jobs:
         # skipped; this catches it in seconds, and also holds the demo users'
         # claims to what check_gateway.py logs in with.
         run: python data/check_gateway.py --static-only
+
+      - name: Document intake refuses the right files
+        # And, more importantly, admits what it could not read: a page whose
+        # text was not obtained is stored NULL, never as an empty string,
+        # which would be indexed, match nothing, and make a search silently
+        # incomplete.
+        run: python data/check_intake.py
+
+      - name: A filing is refused for the reasons the database would refuse it
+        # And for the one it cannot: operations.production_period has no
+        # constraint requiring a period to be a calendar month, so a return
+        # for 15 Jan - 14 Feb satisfies every CHECK and lands in the wrong
+        # quarter, making its royalty demand wrong with nothing to show.
+        run: python data/check_returns.py
+
+      - name: Notifications know what they cannot send
+        # The distinction this exists for: 'unsendable' (nothing configured,
+        # normal for a prototype) is not 'failed' (something was tried and
+        # refused). Collapsing them hides a misconfigured mail host behind a
+        # state that looks expected.
+        run: python data/check_notify.py
+
+      - name: Exports are the formats they claim to be
+        # Every format read back by something that did not write it: the
+        # GeoPackage with sqlite3 against OGC 1.3, the KML with data/kml.py --
+        # the importer this platform uses for real PARIVESH lease boundaries.
+        # A writer that produces the right extension and the wrong insides
+        # fails in somebody else's software days later, and they blame QGIS.
+        run: python data/check_exports.py
 
       - name: Routes and parameters match the frozen contract
         # contract/openapi.json is the specification the platform's Spring
@@ -237,7 +275,10 @@ jobs:
           cache: pip
 
       - name: Install
-        run: pip install fastapi uvicorn "psycopg[binary]" shapely
+        # From the API's own file: this job runs api/main.py itself, so
+        # anything the service imports has to be here. See the note in the
+        # static job on why this is not a hand-written list.
+        run: pip install -r api/requirements.txt shapely
 
       - name: Load schema
         run: psql -h localhost -U coal -d minewatch -v ON_ERROR_STOP=1 -q -f db/01_schema.sql
@@ -280,6 +321,34 @@ jobs:
         # the client is. Applied after the security policies, because the
         # audit log it writes into is created there.
         run: psql -h localhost -U coal -d minewatch -v ON_ERROR_STOP=1 -q -f db/05_enforcement.sql
+
+      - name: Load document intake
+        # Grants and INSERT policies for the document repository. Applied
+        # after 05 so the ordering here matches the one Docker's initdb uses,
+        # which is the ordering the grants depend on: 04 grants on the
+        # schemas that exist when it runs, and anything created later has to
+        # bring its own.
+        run: psql -h localhost -U coal -d minewatch -v ON_ERROR_STOP=1 -q -f db/06_document_intake.sql
+
+      - name: Load production and revenue intake
+        # Grants and INSERT policies for returns, demands and payments. The
+        # arithmetic is not in this file: revenue.v_demand_basis in
+        # 01_schema.sql is the one definition, and the step below proves the
+        # Python implementation the preview needs still agrees with it.
+        run: psql -h localhost -U coal -d minewatch -v ON_ERROR_STOP=1 -q -f db/07_revenue_intake.sql
+
+      - name: Load notifications
+        # The contact columns governance.app_user never had, and the log that
+        # records who was told what. Applied last, after the tables whose
+        # events it carries messages about.
+        run: psql -h localhost -U coal -d minewatch -v ON_ERROR_STOP=1 -q -f db/08_notifications.sql
+
+      - name: Royalty agrees between Python and SQL
+        # Every seeded demand, recomputed with api/royalty.py and compared to
+        # the view, to the paisa. The preview used to charge all ten minerals
+        # at coal's rate -- 14% ad valorem plus a 400/tonne cess that only
+        # coal owes -- and coal matched exactly, so a spot check passed.
+        run: python data/check_royalty.py --dsn "$DATABASE_URL"
 
       - name: Jurisdiction is enforced by the database
         # Proves an unscoped session reads nothing, a district-scoped one reads
@@ -364,8 +433,11 @@ jobs:
         # --base` is not: it compares the FROZEN routes against the live ones
         # by importing api/main.py, so it needs what the API imports even
         # though the API it is checking runs in a container. The first run of
-        # that step failed here with ModuleNotFoundError: psycopg.
-        run: pip install fastapi uvicorn "psycopg[binary]" shapely
+        # that step failed here with ModuleNotFoundError: psycopg, and
+        # later with RuntimeError: Form data requires python-multipart --
+        # both times because this was a hand-written copy of a list that
+        # already exists in api/requirements.txt.
+        run: pip install -r api/requirements.txt shapely
 
       - name: Build and start
         run: docker compose up -d --build

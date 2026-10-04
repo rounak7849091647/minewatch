@@ -18,13 +18,56 @@
 # public base URL, and every tool in data/ that talks to it would need the new
 # path. One service owning its own listener is less to get wrong.
 #
-# WHAT IT DOES NOT COVER, stated rather than implied: traffic BETWEEN
-# containers is still plain HTTP inside the compose network, and Postgres
-# accepts unencrypted connections. On one host that network is a loopback
-# bridge; across hosts it is not, and that is the next piece of work — see
-# "Still plaintext" in the TLS section of README.md.
+# POSTGRES IS NOW TLS-ONLY HERE, and the part that matters is the pg_hba
+# file rather than the certificate. Turning ssl=on by itself means the
+# database SUPPORTS TLS and still answers anything that declines it, so a
+# deployment can believe it is encrypted while a misconfigured client reads
+# every lease boundary in clear text. deploy/pg_hba_tls.conf has hostssl
+# lines and no host lines, so a plaintext connection is refused at the
+# handshake -- which data/check_tls.py asserts by attempting one.
+#
+# WHAT IT STILL DOES NOT COVER, stated rather than implied: HTTP between
+# containers -- the portal to Kong, Kong to the two APIs, both APIs to
+# Keycloak's JWKS endpoint -- is still plaintext inside the compose network.
+# On one host that network is a loopback bridge; across hosts it is not, and
+# that is the next piece of work. See "Still plaintext" in README.md.
 
 services:
+  postgis:
+    # Run as root so the entrypoint can place the key with the ownership
+    # Postgres insists on, then hand over; the official entrypoint drops to
+    # the postgres user itself. A bind-mounted key arrives root-owned and
+    # mode 600, which the server cannot read, and chowning a read-only mount
+    # is not possible -- so it is copied rather than mounted into place.
+    user: root
+    volumes:
+      - ./db:/docker-entrypoint-initdb.d:ro
+      - pgdata:/var/lib/postgresql/data
+      - ./deploy/tls:/tls:ro
+      # Not under /tls: that directory is itself a read-only mount, and Docker
+      # cannot create a mountpoint inside one.
+      - ./deploy/pg_hba_tls.conf:/etc/postgresql/pg_hba_tls.conf:ro
+    command:
+      - bash
+      - -c
+      - |
+        install -m 600 -o postgres -g postgres /tls/privkey.pem /var/lib/postgresql/server.key
+        install -m 644 -o postgres -g postgres /tls/fullchain.pem /var/lib/postgresql/server.crt
+        install -m 600 -o postgres -g postgres /etc/postgresql/pg_hba_tls.conf /var/lib/postgresql/pg_hba.conf
+        exec docker-entrypoint.sh postgres \
+          -c ssl=on \
+          -c ssl_cert_file=/var/lib/postgresql/server.crt \
+          -c ssl_key_file=/var/lib/postgresql/server.key \
+          -c ssl_min_protocol_version=TLSv1.2 \
+          -c hba_file=/var/lib/postgresql/pg_hba.conf
+    healthcheck:
+      # Over the socket, not TCP: pg_hba refuses plaintext TCP now, and a
+      # healthcheck that cannot connect would hold the whole stack down.
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-coal} -d ${POSTGRES_DB:-coalwatch} -h /var/run/postgresql"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
   web:
     volumes:
       - ./web/nginx-tls.conf:/etc/nginx/conf.d/default.conf:ro
@@ -62,8 +105,22 @@ services:
 
   api:
     environment:
+      # sslmode=require, not verify-full. The development certificate is
+      # self-signed, so verification would fail against it and the honest
+      # thing is to say which level is in use rather than ship a root CA
+      # nobody checks. A deployment with a real certificate raises this to
+      # verify-full, and data/check_tls.py --production fails if it has not.
+      DATABASE_URL: postgresql://${MINEWATCH_APP_USER:-minewatch_app}:${MINEWATCH_APP_PASSWORD:-app}@postgis:5432/${POSTGRES_DB:-coalwatch}?sslmode=${PGSSLMODE:-require}
       # The issuer the TOKEN claims, which must match what the browser was
       # redirected to, or signature verification succeeds and the issuer
       # check fails -- a 401 that looks like a key problem.
       OIDC_ISSUER: ${KEYCLOAK_PUBLIC_URL:-https://localhost:8543}/realms/minewatch
       OIDC_JWKS_URL: http://keycloak:8080/realms/minewatch/protocol/openid-connect/certs
+
+  java-api:
+    environment:
+      # The JDBC spelling of the same thing. `ssl=true` alone would also
+      # demand certificate validation, which a self-signed development
+      # certificate fails, so the factory is named explicitly here and a
+      # deployment with a real certificate removes that line.
+      DATABASE_URL: jdbc:postgresql://postgis:5432/${POSTGRES_DB:-coalwatch}?ssl=true&sslmode=${PGSSLMODE:-require}&sslfactory=org.postgresql.ssl.NonValidatingFactory

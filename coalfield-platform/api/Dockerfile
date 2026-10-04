@@ -35,13 +35,22 @@ COPY api/*.py api/
 # they are mounted by docker-compose.yml rather than baked into the image.
 COPY data/watch.py data/watch_state.json data/real_change.json \
      data/real_sites.json data/terrain_relief.json \
-     data/imported_boundaries.json data/calibration.json data/
+     data/imported_boundaries.json data/calibration.json \
+     data/calibration_sar.json data/
 COPY data/panoramas/ data/panoramas/
 COPY data/imagery/manifest.json data/imagery/
 
 # watch.py writes watch_state.json when a catalogue poll runs, so the
 # non-root user has to own data/.
 RUN chown -R appuser:appuser /app/data
+
+# The document store's mount point, created here and owned by appuser so the
+# named volume inherits that ownership the first time it is mounted. Docker
+# seeds an empty named volume from the image's directory, permissions
+# included; without this the directory arrives owned by root, the service
+# drops to appuser, and every upload fails with EACCES at the moment it tries
+# to write -- after validation, scoping and text extraction have all passed.
+RUN mkdir -p /app/objects && chown appuser:appuser /app/objects
 
 USER appuser
 WORKDIR /app/api

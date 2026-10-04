@@ -199,6 +199,60 @@ def run():
               s4["by_threshold"] == []
               and s4["best_by_worst_case_separation"] is None, str(s4))
     finally:
+        # ---- the radar path ------------------------------------------
+        #
+        # THE ONE THING THAT WOULD BE SILENTLY WRONG. An NDVI drop has one
+        # direction; radar backscatter moves BOTH ways when ground is
+        # excavated -- a pit floor cut smooth reflects the pulse away and
+        # gamma-nought falls, the same pit worked in rough benches scatters
+        # back and it rises. If the sweep kept the optical rule (corrected <
+        # t) it would score only the darkening half, report roughly half the
+        # on-working density, and produce a separation that is wrong in a
+        # direction nobody would question.
+        #
+        # So this fills the working with change in BOTH directions and
+        # asserts the calibrator counts all of it.
+        def fill_sar(a):
+            rows, cols = a.shape
+            w = int(work_m / PIXEL_M)
+            a[rows - w:rows - w // 2, 0:w] = -4.0      # darker: smooth floor
+            a[rows - w // 2:rows, 0:w] = +4.0          # brighter: rough bench
+            a[0:w // 10, cols - w:cols] = -4.0         # a little off-working
+
+        import types
+        fake_sar = types.SimpleNamespace(
+            change=lambda bbox, e, l, **kw: {
+                **fake_diff(fill_sar)(bbox, e, l),
+                "scene_shift_db": 0.0, "polarisation": "VV",
+                "cross_checked_vh": True, "relative_orbit": 99, "stacked": 8,
+            },
+            CHANGE_DB=3.0)
+        sys.modules["fetch_sar"] = fake_sar
+        rs = cal.calibrate_aoi("test-sar", cfg, "e", "l", [3.0], sar=True)
+        check("the radar path produces a result", rs.get("usable"),
+              str(rs.get("why")))
+        if rs.get("usable"):
+            check("it is labelled as the radar sensor",
+                  "SAR" in (rs.get("sensor") or ""), rs.get("sensor"))
+            row = rs["rows"][0]
+            # Every pixel of the working changed, half down and half up.
+            check("both directions of change are counted, not just one",
+                  row["on_density_pct"] > 90,
+                  f"on-working density {row['on_density_pct']}% at 3.0 dB; "
+                  f"about 50% means the sweep kept the one-sided optical rule "
+                  f"and threw away the brightening half of every excavation")
+            check("the radar separation is computed the same way",
+                  row["separation"] is not None and row["separation"] > 5,
+                  row)
+            summ = cal.summarise([rs], [3.0])
+            check("a radar run is summarised at the radar default threshold, "
+                  "not the optical one",
+                  summ.get("interpreted_at_threshold") == 3.0,
+                  f"{summ.get('interpreted_at_threshold')} -- taking "
+                  f"fs.DEFAULT_THRESHOLD here set every AOI aside as 'not "
+                  f"measured at -0.25', because a sweep in dB has no such row")
+        sys.modules.pop("fetch_sar", None)
+
         cal.fs.ndvi_difference = original_diff
         cal._workings_in = original_work
 
