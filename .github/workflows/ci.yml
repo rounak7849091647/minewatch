@@ -607,6 +607,22 @@ jobs:
           TOKEN=$(curl -s -X POST http://localhost:8081/realms/minewatch/protocol/openid-connect/token -d client_id=minewatch-portal -d grant_type=password -d username=executive -d password=exec | python -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
           python data/check_catalogue.py --base http://localhost:5173 --token "$TOKEN"
 
+      - name: The portal works in a browser
+        # The only check in this ladder that executes the portal's
+        # JavaScript, follows the OIDC redirect and looks at what an officer
+        # is actually shown. Three defects in this project were invisible to
+        # HTTP and obvious in a browser: a hidden element that `display: flex`
+        # kept on screen, a zero count rendered as a blank, and a button that
+        # silently did nothing on the tab it was reachable from.
+        #
+        # The assertion worth the install time is that two officers signing
+        # in separately are shown different registers -- the whole security
+        # model, end to end, which nothing else here proves.
+        run: |
+          pip install playwright
+          playwright install --with-deps chromium
+          python data/check_portal.py --base http://localhost:5173
+
       - name: It stays usable under load
         # Ten concurrent callers against the whole path -- nginx, gateway,
         # API, policies, PostGIS. A latency budget, not a capacity test: the
