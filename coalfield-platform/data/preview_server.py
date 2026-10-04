@@ -3519,6 +3519,87 @@ class ExportApi:
         return body, xp.MEDIA[fmt], f"minewatch-{dataset}-{stamp}.{fmt}"
 
 
+class RecordsApi:
+    """
+    The catalogue, from the same registries the FastAPI service uses.
+
+    Every record is built by ogc.records() out of ogc.COLLECTIONS and the
+    export registry, so neither backend restates a title and a catalogue
+    entry cannot describe something the platform no longer offers.
+    """
+
+    # Mirrors WMS_LAYERS in api/main.py, which mirrors the publish() calls in
+    # geoserver/init-geoserver.sh. data/check_catalogue.py holds all three
+    # together rather than trusting the comment.
+    WMS_LAYERS = ("mine_boundary", "reference_layer", "working_pit", "ob_dump",
+                  "subsidence_zone", "ore_seam", "forest_diversion",
+                  "dgps_survey")
+
+    def __init__(self, exports, base="/api/v1"):
+        self.exports = exports
+        self.base = base
+
+    def _entries(self):
+        spatial, tabular = self.exports._registry()
+        tab_formats = [f for f in xp.FORMATS
+                       if f not in xp.SPATIAL_ONLY and f != "geojson"]
+        return ([(n, a, list(xp.FORMATS)) for n, (_f, a) in sorted(spatial.items())]
+                + [(n, a, tab_formats) for n, (_f, a) in sorted(tabular.items())])
+
+    def _records(self):
+        return ogc.records(self.base, exports=self._entries(),
+                           wms_layers=self.WMS_LAYERS)
+
+    def landing(self, q):
+        return ogc.records_landing(self.base)
+
+    def conformance(self, q):
+        return {"conformsTo": ogc.RECORDS_CONFORMANCE}
+
+    def collections(self, q):
+        return {"collections": [ogc.records_catalogue(self.base,
+                                                      len(self._records()))],
+                "links": [{"rel": "self", "type": "application/json",
+                           "href": f"{self.base}/ogc/records/collections"}]}
+
+    def collection(self, cid):
+        if cid != ogc.CATALOGUE_ID:
+            return None
+        return ogc.records_catalogue(self.base, len(self._records()))
+
+    def items(self, cid, q):
+        if cid != ogc.CATALOGUE_ID:
+            return None
+        rows = self._records()
+        kind = (q.get("type") or "").strip()
+        if kind:
+            rows = [r for r in rows if r["properties"]["type"] == kind]
+        needle = (q.get("q") or "").strip().lower()
+        if needle:
+            rows = [r for r in rows
+                    if needle in (r["properties"]["title"] or "").lower()
+                    or needle in (r["properties"]["description"] or "").lower()
+                    or any(needle in k.lower()
+                           for k in r["properties"]["keywords"])]
+        try:
+            limit = max(1, min(ogc.MAX_LIMIT, int(q.get("limit")
+                                                  or ogc.DEFAULT_LIMIT)))
+            offset = max(0, int(q.get("offset") or 0))
+        except ValueError:
+            limit, offset = ogc.DEFAULT_LIMIT, 0
+        page = rows[offset:offset + limit]
+        return {"type": "FeatureCollection", "features": page,
+                "numberMatched": len(rows), "numberReturned": len(page),
+                "links": [{"rel": "self", "type": "application/geo+json",
+                           "href": f"{self.base}/ogc/records/collections/"
+                                   f"{cid}/items"}]}
+
+    def item(self, cid, rid):
+        if cid != ogc.CATALOGUE_ID:
+            return None
+        return next((r for r in self._records() if r["id"] == rid), None)
+
+
 class FilingApi:
     """
     Production returns, royalty demands and payments, filed into the preview.
@@ -4398,6 +4479,9 @@ class Handler(BaseHTTPRequestHandler):
             f"{B}/storage/status": Handler.storage.status,
             f"{B}/revenue/demands": Handler.filing.list_demands,
             f"{B}/export/datasets": Handler.exports.datasets,
+            f"{B}/ogc/records": Handler.records.landing,
+            f"{B}/ogc/records/conformance": Handler.records.conformance,
+            f"{B}/ogc/records/collections": Handler.records.collections,
             f"{B}/notifications": Handler.notify.list,
             f"{B}/notifications/status": Handler.notify.status,
             f"{B}/enforcement/review-queue": Handler.queue.queue,
@@ -4525,6 +4609,29 @@ class Handler(BaseHTTPRequestHandler):
         m = re.fullmatch(rf"{B}/exploration/blocks/(\d+)", p)
         if m:
             return A.block_assess(int(m.group(1)))
+        m = re.fullmatch(rf"{B}/ogc/records/collections/([\w-]+)/items/([\w-]+)", p)
+        if m:
+            rec = Handler.records.item(m.group(1), m.group(2))
+            if rec is None:
+                return self._send({"detail": f"no record {m.group(2)!r} in "
+                                             f"the catalogue"}, 404)
+            return self._send(rec)
+
+        m = re.fullmatch(rf"{B}/ogc/records/collections/([\w-]+)/items", p)
+        if m:
+            out = Handler.records.items(
+                m.group(1), {k: v[0] for k, v in parse_qs(u.query).items()})
+            if out is None:
+                return self._send({"detail": f"no catalogue {m.group(1)!r}"}, 404)
+            return self._send(out)
+
+        m = re.fullmatch(rf"{B}/ogc/records/collections/([\w-]+)", p)
+        if m:
+            out = Handler.records.collection(m.group(1))
+            if out is None:
+                return self._send({"detail": f"no catalogue {m.group(1)!r}"}, 404)
+            return self._send(out)
+
         m = re.fullmatch(rf"{B}/export/([a-z-]+)\.([a-z]+)", p)
         if m:
             try:
@@ -4791,6 +4898,7 @@ def main():
     Handler.storage = StorageApi(M)
     Handler.filing = FilingApi(M)
     Handler.exports = ExportApi(A, Handler)
+    Handler.records = RecordsApi(Handler.exports)
     Handler.notify = NotifyApi(M)
     Handler.queue = QueueApi(ROOT / "data" / "review_queue.json")
     Handler.calibration = CalibrationApi(

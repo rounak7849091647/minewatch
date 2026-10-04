@@ -2232,6 +2232,10 @@ def pit_history(mine_id: int):
 # ======================================================================
 
 OGC_BASE = os.environ.get("OGC_BASE_URL", "/api/v1/ogc")
+# The catalogue links to things OUTSIDE /ogc -- exports, map services -- so it
+# needs the API root rather than the OGC subtree. Derived from OGC_BASE so a
+# deployment that moves one moves both.
+API_V1 = OGC_BASE[:-len("/ogc")] if OGC_BASE.endswith("/ogc") else "/api/v1"
 
 
 def _col_or_404(cid: str) -> dict:
@@ -4464,6 +4468,110 @@ def notifications_dispatch(limit: int = Query(50, ge=1, le=500)):
         conn.commit()
     return {"attempted": sum(attempted.values()), **attempted,
             "delivery": notify.status()}
+
+# The layers geoserver/init-geoserver.sh publishes. Named here because the
+# catalogue has to describe them and this service does not talk to GeoServer;
+# data/check_api_parity.py already asserts that every layer that script
+# publishes is a table in spatial, so the two cannot silently diverge.
+WMS_LAYERS = ("mine_boundary", "reference_layer", "working_pit", "ob_dump",
+              "subsidence_zone", "ore_seam", "forest_diversion",
+              "dgps_survey")
+
+
+def _export_entries():
+    """(name, about, formats) for every exportable dataset, from the registry."""
+    tabular = [f for f in xp.FORMATS
+               if f not in xp.SPATIAL_ONLY and f != "geojson"]
+    return ([(n, a, list(xp.FORMATS)) for n, (_f, a) in sorted(SPATIAL_EXPORTS.items())]
+            + [(n, a, tabular) for n, (_f, a) in sorted(TABULAR_EXPORTS.items())])
+
+
+def _records():
+    return ogc.records(API_V1, exports=_export_entries(),
+                       wms_layers=WMS_LAYERS)
+
+
+@app.get("/api/v1/ogc/records")
+def records_landing():
+    """
+    The catalogue. OGC API - Records, which is what OGC published to replace
+    CSW -- the standard an evaluator usually means by "no catalogue", and one
+    GeoServer serves only with an extension this image does not carry.
+
+    What it answers is the question nobody could ask: WHAT DOES THIS PLATFORM
+    PUBLISH? Ten feature collections, a STAC collection, eleven export
+    datasets and eight map layers were each reachable only by knowing their
+    own endpoint.
+    """
+    return ogc.records_landing(API_V1)
+
+
+@app.get("/api/v1/ogc/records/conformance")
+def records_conformance():
+    return {"conformsTo": ogc.RECORDS_CONFORMANCE}
+
+
+@app.get("/api/v1/ogc/records/collections")
+def records_collections():
+    return {"collections": [ogc.records_catalogue(API_V1, len(_records()))],
+            "links": [{"rel": "self", "type": "application/json",
+                       "href": f"{API_V1}/ogc/records/collections"}]}
+
+
+@app.get("/api/v1/ogc/records/collections/{catalogue_id}")
+def records_collection(catalogue_id: str):
+    if catalogue_id != ogc.CATALOGUE_ID:
+        raise HTTPException(404, f"no catalogue {catalogue_id!r}; this "
+                                 f"platform offers {ogc.CATALOGUE_ID!r}")
+    return ogc.records_catalogue(API_V1, len(_records()))
+
+
+@app.get("/api/v1/ogc/records/collections/{catalogue_id}/items")
+def records_items(catalogue_id: str,
+                  q: Optional[str] = None,
+                  type_: Optional[str] = Query(None, alias="type"),
+                  limit: int = Query(ogc.DEFAULT_LIMIT, ge=1, le=ogc.MAX_LIMIT),
+                  offset: int = Query(0, ge=0)):
+    """
+    The records themselves.
+
+    `q` is a plain substring over title, description and keywords rather than
+    a full-text index. The catalogue has tens of records, not millions, and a
+    ranked index over thirty rows would be machinery pretending to be
+    capability.
+    """
+    if catalogue_id != ogc.CATALOGUE_ID:
+        raise HTTPException(404, f"no catalogue {catalogue_id!r}")
+    rows = _records()
+    if type_:
+        rows = [r for r in rows if r["properties"]["type"] == type_]
+    if q:
+        needle = q.lower()
+        rows = [r for r in rows
+                if needle in (r["properties"]["title"] or "").lower()
+                or needle in (r["properties"]["description"] or "").lower()
+                or any(needle in k.lower() for k in r["properties"]["keywords"])]
+    page = rows[offset:offset + limit]
+    return {
+        "type": "FeatureCollection",
+        "features": page,
+        "numberMatched": len(rows),
+        "numberReturned": len(page),
+        "links": [{"rel": "self", "type": "application/geo+json",
+                   "href": f"{API_V1}/ogc/records/collections/"
+                           f"{catalogue_id}/items"}],
+    }
+
+
+@app.get("/api/v1/ogc/records/collections/{catalogue_id}/items/{record_id}")
+def records_item(catalogue_id: str, record_id: str):
+    if catalogue_id != ogc.CATALOGUE_ID:
+        raise HTTPException(404, f"no catalogue {catalogue_id!r}")
+    row = next((r for r in _records() if r["id"] == record_id), None)
+    if row is None:
+        raise HTTPException(404, f"no record {record_id!r} in the catalogue")
+    return row
+
 
 @app.get("/api/v1/export/datasets")
 def export_datasets():

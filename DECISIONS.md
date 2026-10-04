@@ -6,6 +6,59 @@ joining would otherwise re-litigate it.
 
 ---
 
+## D17 · Row-level security costs 25× on fused spatial queries, measured
+**4 Oct 2026 · performance · found by the load check on its first run**
+
+`data/check_load.py` was written to catch regressions and found a standing
+one instead. `/analytics/risk-watchlist` — a screen an officer opens
+routinely — takes about **3 s serial and 7 s at p95** under ten concurrent
+callers, while every other endpoint measured stays under 350 ms.
+
+**Two causes, and only one of them is fixed.**
+
+**A cast defeating an index (fixed).** `spatial.v_protected_conflict` joins on
+`ST_DWithin(b.geom::geography, r.geom::geography, 1500, true)` and the GiST
+indexes are on `geom`, which is geometry — a different expression, so neither
+matched and the planner ran a nested loop over 140 boundaries × 87 reference
+layers, 12,180 geodesic distances. `db/10_spatial_indexes.sql` indexes the
+expression the query uses: **1,109 ms → 27 ms**, a 41× improvement, as the
+owner.
+
+**Row-level security preventing the plan (not fixed).** Through the API the
+same query still takes ~3 s, because the API connects as `minewatch_app`. The
+policy quals on `spatial.reference_layer` stop the planner pushing the spatial
+predicate down to an index scan, and it returns to the nested loop. The same
+statement measured:
+
+| | |
+|---|---|
+| as the owner, no RLS | **125 ms** |
+| as `minewatch_app`, RLS applied | **3,226 ms** |
+
+That is a **25× cost for the security model** on one fused spatial query. It
+is a real characteristic of PostgreSQL RLS rather than a defect in the
+policies, and it was not known because nothing had measured it.
+
+**It is worse on slower hardware, which is the part that matters.** On a
+GitHub runner the same endpoint measured **23.5 s at p95** against 7 s on a
+laptop — the cost does not scale linearly with CPU, because the nested loop
+is doing 12,180 geodesic distances per request and losing the index costs
+more the less CPU there is. A pilot on modest departmental hardware would be
+worse again, so this is a thing to settle before real volumes rather than
+after.
+
+**Not fixed here, deliberately.** The plausible routes — marking policy
+functions `LEAKPROOF`, materialising the conflict view, or giving the
+watchlist a narrower query that does not fan out across eight policed views —
+each change either the security posture or the meaning of the number, and
+neither belongs in a session that was closing other work. It is recorded with
+the measurements so the next person starts from evidence.
+
+**The load check does NOT budget this endpoint.** It measures it, prints the
+p95 on every run so it cannot quietly get worse, and points here. A budget
+raised to fit the present number is a budget that means nothing, and a check
+that is red for a known recorded reason trains people to ignore red.
+
 ## D16 · Three loops closed: the mechanism is built, the appointment is not
 **4 Oct 2026 · workflow · closes D11 and D12**
 
@@ -493,6 +546,7 @@ information — the commonest way a decision gets re-litigated here.
 | Automated change detection: a UAT commitment or an enhancement | SRS | PM | **Now answerable with a number.** D7: separation on real ground is 1.7×–2.4×, measured. Committing it as a UAT criterion means committing to that, and `data/calibrate.py` re-measures it on demand. |
 | Band-edge convention for non-coal minerals (see D5) | before real royalty data | domain + Department | Unchanged, and still ahead of any real royalty figure. |
 | §16.4 evidence position on turnover and prior experience | **pre-award, blocking** | finance / BD | Unchanged. The only item here that blocks the bid rather than the build. |
+| How to make jurisdiction-scoped spatial queries fast | before a pilot with real volumes | architecture | **New (D17).** RLS costs 25× on the fused watchlist query, measured. The options — LEAKPROOF policy functions, a materialised conflict view, or a narrower watchlist query — trade security posture or meaning against speed, so it is a decision rather than a fix. |
 | ~~Who approves a filed document~~ | — | — | **Closed by D16.** The mechanism is built and the roles are a table; which officers hold them is the Department's register, which is where it belonged. |
 | Supplementary demands: WHEN to raise one | SRS | Department + finance | **Narrowed by D16.** The platform can now raise one and charges it at the original's own rate. What remains open is the policy — a supplementary demand restarts a clock and may need a hearing — not the capability. |
 | Shapefile export, and which SMS/email gateway the department will issue credentials for | SRS | Department IT | **New (D13).** Both are supplier questions, not engineering ones: `MINEWATCH_NOTIFY` takes an smtp:// or webhook:// URL today, and shapefile is one dependency and a day whenever a department requires it. |

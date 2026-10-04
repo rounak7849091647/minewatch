@@ -114,6 +114,12 @@ jobs:
         # quarter, making its royalty demand wrong with nothing to show.
         run: python data/check_returns.py
 
+      - name: The catalogue describes things that exist
+        # OGC API - Records, which is what OGC published to replace CSW. The
+        # wiring half holds the three places map layers are named together;
+        # the live half in the stack job walks every link.
+        run: python data/check_catalogue.py
+
       - name: Approval and despatch rules agree everywhere they live
         # Three copies exist by necessity -- the trigger, the preview's Python
         # and the despatch validator -- so they are compared. The assertion
@@ -358,6 +364,12 @@ jobs:
         # seeded table rather than an empty one.
         run: psql -h localhost -U coal -d minewatch -v ON_ERROR_STOP=1 -q -f db/09_approvals.sql
 
+      - name: Load spatial indexes
+        # Indexes on the expression the predicate actually uses. A GiST index
+        # on `geom` does not match ST_DWithin(geom::geography, ...), which is
+        # how one view came to take 1.1 s over 12,180 geodesic distances.
+        run: psql -h localhost -U coal -d minewatch -v ON_ERROR_STOP=1 -q -f db/10_spatial_indexes.sql
+
       - name: Royalty agrees between Python and SQL
         # Every seeded demand, recomputed with api/royalty.py and compared to
         # the view, to the paisa. The preview used to charge all ten minerals
@@ -586,6 +598,31 @@ jobs:
           TOKEN=$(curl -s -X POST http://localhost:8081/realms/minewatch/protocol/openid-connect/token -d client_id=minewatch-portal -d grant_type=password -d username=executive -d password=exec | python -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
           test -n "$TOKEN" || { echo "::error::could not get a token"; exit 1; }
           python data/check_api_live.py --base http://localhost:5173 --token "$TOKEN"
+
+      - name: Every catalogue link resolves
+        # The catalogue's entire job is to point at other endpoints, so a
+        # broken record is a harvester discovering this platform advertises
+        # things it does not serve. Walks every link and requires 200.
+        run: |
+          TOKEN=$(curl -s -X POST http://localhost:8081/realms/minewatch/protocol/openid-connect/token -d client_id=minewatch-portal -d grant_type=password -d username=executive -d password=exec | python -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
+          python data/check_catalogue.py --base http://localhost:5173 --token "$TOKEN"
+
+      - name: It stays usable under load
+        # Ten concurrent callers against the whole path -- nginx, gateway,
+        # API, policies, PostGIS. A latency budget, not a capacity test: the
+        # absolute numbers on a shared runner mean little, and what this
+        # catches is an endpoint that was fast becoming slow, or one that
+        # fails only when more than one person asks at once.
+        #
+        # --budget-scale 4 because this runner is several times slower than
+        # any machine a deployment would use, and shared besides. The first
+        # version failed here on a liveness probe at 336 ms against a 300 ms
+        # budget. Scaling explicitly beats quietly raising the numbers: the
+        # unscaled budgets stay honest for a run against a real deployment,
+        # and the scale is printed so a pass cannot hide its slack.
+        run: |
+          TOKEN=$(curl -s -X POST http://localhost:8081/realms/minewatch/protocol/openid-connect/token -d client_id=minewatch-portal -d grant_type=password -d username=executive -d password=exec | python -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
+          python data/check_load.py --base http://localhost:5173 --token "$TOKEN" --budget-scale 4
 
       - name: The PostGIS backend matches the frozen contract
         # The one check that compares the two backends' RESPONSE SHAPES rather
