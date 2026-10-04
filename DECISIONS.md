@@ -6,6 +6,51 @@ joining would otherwise re-litigate it.
 
 ---
 
+## D15 · The radar detector is calibrated, and it reads ground the optical one cannot
+**4 Oct 2026 · detection · measured, not claimed**
+
+`detect_real.py --sar` has existed since the SAR work landed and had **never
+been calibrated**. The platform could run radar change detection and had no
+measured separation for it, so there was no defensible threshold and no way to
+say whether it worked. A capability nobody has measured is not a capability.
+
+`calibrate.py --sar` measures it the same way as optical — same control, same
+mask, same densities, same separation — so the two numbers are comparable.
+Measured over the same three-year window, against real Sentinel-1 RTC:
+
+| | optical (NDVI) | radar (Sentinel-1) |
+|---|---|---|
+| interpretable AOIs | **2 of 4** | **3 of 4** |
+| worst-case separation at the threshold in use | 1.69× | **4.1×** |
+| best worst-case separation | 1.77× at −0.30 | **5.78× at 4.0 dB** |
+| set aside | Ib Valley, Ramagundam | Ramagundam |
+
+**Ib Valley is the interesting one.** Optical sets it aside because nothing on
+its mapped workings changed across the window — 0.0% on-working density, a
+true observation and a useless calibration point. Radar separates there at
+5.2×. The ground was not still; the optical index could not see it.
+
+**Ramagundam is set aside by both**, and that is a real limit rather than a
+gap: the irrigated Godavari valley saturates the control on optical (13.4% of
+non-working ground trips the threshold) and on radar (11.8%). Cropping moves
+NDVI and it moves backscatter. Neither sensor can be interpreted there with
+this control, and the honest answer is to say so rather than to report the
+1.9× separation radar does produce as if it meant something.
+
+**THE SWEEP RUNS OVER ABSOLUTE DECIBELS, AND THAT IS THE DESIGN DECISION.** An
+NDVI drop has one direction: vegetation goes away. Radar backscatter moves
+*both* ways when ground is excavated — a pit floor cut smooth reflects the
+pulse away and gamma-nought falls, the same pit worked in rough benches
+scatters back and it rises. Keeping the optical rule would have scored only
+the darkening half of every excavation and produced a separation that is wrong
+in a direction nobody would question. `check_calibration.py` fills a synthetic
+working with change in both directions and fails if the calibrator counts one.
+
+The two measurements live in separate files and
+`/api/v1/detector/calibration` serves both, because they disagree about which
+ground is readable and **that disagreement is the useful part**. A single
+headline figure would hide which AOI is which.
+
 ## D14 · Postgres refuses plaintext, and a declared secret must be read by something
 **3 Oct 2026 · security · found by auditing the checks themselves**
 

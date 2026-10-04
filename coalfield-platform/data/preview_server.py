@@ -3245,17 +3245,19 @@ class CalibrationApi:
 
     def __init__(self, path):
         self.path = path
+        self.sar_path = path.with_name("calibration_sar.json")
 
-    def calibration(self, q):
+    @staticmethod
+    def _read(path, how):
         try:
-            doc = json.loads(self.path.read_text(encoding="utf-8"))
+            doc = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return {"measured": False,
-                    "note": ("data/calibration.json does not exist. Run "
-                             "`python data/calibrate.py` to measure the "
-                             "threshold against real scenes. Until then the "
-                             "detector's discriminating power on this ground "
-                             "is unmeasured, which is not the same as good.")}
+                    "note": (f"data/{path.name} does not exist. Run `{how}` to "
+                             f"measure the threshold against real scenes. "
+                             f"Until then the detector's discriminating power "
+                             f"on this ground is unmeasured, which is not the "
+                             f"same as good.")}
         s = doc.get("summary") or {}
         at = s.get("interpreted_at_threshold")
         row = next((r for r in (s.get("by_threshold") or [])
@@ -3274,6 +3276,14 @@ class CalibrationApi:
             "control_bias": doc.get("control_bias"),
             "by_threshold": s.get("by_threshold") or [],
         }
+
+    def calibration(self, q):
+        # Both sensors, because they disagree about which ground is readable
+        # and that disagreement is the useful part. The optical figures stay
+        # at the top level so existing clients keep working.
+        optical = self._read(self.path, "python data/calibrate.py")
+        sar = self._read(self.sar_path, "python data/calibrate.py --sar")
+        return {**optical, "sensors": {"optical": optical, "sar": sar}}
 
 
 class QueueApi:

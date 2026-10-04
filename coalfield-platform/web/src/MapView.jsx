@@ -362,6 +362,142 @@ export function measurementOf(geom) {
 
 export { IMAGERY, MAX_ZOOM }
 
+
+// ---- map sheet export -------------------------------------------------
+//
+// WHY A WORLD FILE AND NOT JUST A PICTURE. A screenshot of a map is evidence
+// of nothing: it cannot be overlaid, measured or checked against a boundary.
+// A PNG plus a .pgw and a .prj drops straight into QGIS at the right place at
+// the right scale, which is what a GIS cell actually needs when a notice has
+// to carry a map.
+//
+// THE STAMP IS DRAWN INSIDE THE IMAGE, NOT BELOW IT. Adding a caption strip
+// under the map would make the PNG taller than the extent it claims, and the
+// world file would then georeference the caption as if it were ground. The
+// strip is overlaid on the bottom of the map instead, so the image is exactly
+// the view and the arithmetic in the .pgw is exact.
+//
+// EVERY SHEET IS STAMPED SYNTHETIC, for the reason src/reports.js gives about
+// its notices: these outputs are shaped like the real thing, which is
+// precisely why a demonstration copy must be impossible to mistake for one.
+const SHEET_STAMP_H = 34
+
+function composeMapCanvas(map) {
+  const size = map.getSize()
+  if (!size) return null
+  const out = document.createElement('canvas')
+  out.width = size[0]
+  out.height = size[1]
+  const ctx = out.getContext('2d')
+  ctx.fillStyle = '#ffffff'
+  ctx.fillRect(0, 0, out.width, out.height)
+
+  // Each layer renders to its own canvas with its own transform and opacity;
+  // drawing them without those is how an export comes out misaligned at a
+  // fractional zoom, or with every layer fully opaque.
+  const canvases = map.getViewport()
+    .querySelectorAll('.ol-layer canvas, canvas.ol-layer')
+  canvases.forEach((canvas) => {
+    if (!canvas.width || !canvas.height) return
+    const holder = canvas.parentNode
+    const opacity = (holder && holder.style.opacity) || canvas.style.opacity
+    ctx.globalAlpha = opacity === '' || opacity === undefined ? 1 : Number(opacity)
+    const transform = canvas.style.transform
+    const m = transform && transform.match(/^matrix\(([^)]+)\)$/)
+    if (m) ctx.setTransform(...m[1].split(',').map(Number))
+    else ctx.setTransform(1, 0, 0, 1, 0, 0)
+    const bg = holder && holder.style.backgroundColor
+    if (bg) { ctx.fillStyle = bg; ctx.fillRect(0, 0, canvas.width, canvas.height) }
+    ctx.drawImage(canvas, 0, 0)
+  })
+  ctx.setTransform(1, 0, 0, 1, 0, 0)
+  ctx.globalAlpha = 1
+  return out
+}
+
+function stampSheet(canvas, { scaleText, centre, date }) {
+  const ctx = canvas.getContext('2d')
+  const y = canvas.height - SHEET_STAMP_H
+  ctx.fillStyle = 'rgba(255,255,255,0.88)'
+  ctx.fillRect(0, y, canvas.width, SHEET_STAMP_H)
+  ctx.fillStyle = '#b91c1c'
+  ctx.fillRect(0, y, 4, SHEET_STAMP_H)
+  ctx.fillStyle = '#0f172a'
+  ctx.font = '600 12px system-ui, -apple-system, sans-serif'
+  ctx.fillText('MineWatch — SYNTHETIC DEMONSTRATION DATA, not a statutory map',
+               12, y + 15)
+  ctx.font = '11px system-ui, -apple-system, sans-serif'
+  ctx.fillStyle = '#475569'
+  ctx.fillText(`EPSG:3857 · ${scaleText} · centre ${centre} · ${date}`,
+               12, y + 29)
+  return canvas
+}
+
+/**
+ * The world file. Six lines: x pixel size, rotation, rotation, y pixel size
+ * (negative, because image rows run down and northings run up), then the
+ * CENTRE of the top-left pixel -- not its corner, which is the single
+ * commonest way a world file lands half a pixel out.
+ */
+function worldFile(resolution, extent) {
+  const [minX, , , maxY] = extent
+  return [resolution, 0, 0, -resolution,
+          minX + resolution / 2, maxY - resolution / 2]
+    .map((n) => n.toFixed(10)).join('\n') + '\n'
+}
+
+const WEB_MERCATOR_PRJ =
+  'PROJCS["WGS 84 / Pseudo-Mercator",GEOGCS["WGS 84",DATUM["WGS_1984",' +
+  'SPHEROID["WGS 84",6378137,298.257223563,AUTHORITY["EPSG","7030"]],' +
+  'AUTHORITY["EPSG","6326"]],PRIMEM["Greenwich",0],UNIT["degree",' +
+  '0.0174532925199433],AUTHORITY["EPSG","4326"]],PROJECTION["Mercator_1SP"],' +
+  'PARAMETER["central_meridian",0],PARAMETER["scale_factor",1],' +
+  'PARAMETER["false_easting",0],PARAMETER["false_northing",0],' +
+  'UNIT["metre",1],AXIS["X",EAST],AXIS["Y",NORTH],AUTHORITY["EPSG","3857"]]'
+
+function downloadBlob(blob, filename) {
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 10000)
+}
+
+export function exportMapSheet(map, { scaleText = '', onDone } = {}) {
+  // rendercomplete, not a bare read: tiles still loading are blank canvases,
+  // and exporting during a pan produces a sheet with holes in it.
+  map.once('rendercomplete', () => {
+    const canvas = composeMapCanvas(map)
+    if (!canvas) { onDone && onDone(null); return }
+    const view = map.getView()
+    const resolution = view.getResolution()
+    const extent = view.calculateExtent(map.getSize())
+    const [lon, lat] = toLonLat(view.getCenter())
+    const date = new Date().toISOString().slice(0, 10)
+    const stem = `minewatch-map-${date}`
+
+    stampSheet(canvas, {
+      scaleText: scaleText || `1 px ≈ ${resolution.toFixed(2)} m`,
+      centre: `${lat.toFixed(5)}, ${lon.toFixed(5)}`,
+      date,
+    })
+    canvas.toBlob((png) => {
+      if (png) downloadBlob(png, `${stem}.png`)
+      downloadBlob(new Blob([worldFile(resolution, extent)],
+                            { type: 'text/plain' }), `${stem}.pgw`)
+      downloadBlob(new Blob([WEB_MERCATOR_PRJ], { type: 'text/plain' }),
+                   `${stem}.prj`)
+      onDone && onDone({ width: canvas.width, height: canvas.height,
+                         bytes: png ? png.size : 0,
+                         resolution_m: Number(resolution.toFixed(3)) })
+    }, 'image/png')
+  })
+  map.renderSync()
+}
+
 export default function MapView({
   layers, opacity, selectedId, onSelectMine, analysisLayers, swipe, basemap,
   scanMode, onScan, onSelectBlock, imagery = 'esri', onZoom,
@@ -369,6 +505,7 @@ export default function MapView({
   flyTo, flyZoom, localRaster,
   measure = 'off', measureNonce = 0, onMeasure, onMeasureCount,
   onSelectPanorama,
+  exportNonce = 0, onExported,
 }) {
   const elRef = useRef(null)
   const mapRef = useRef(null)
@@ -1042,6 +1179,24 @@ export default function MapView({
   }, [measureNonce])
 
   useEffect(() => { mapRef.current && mapRef.current.render() }, [swipe])
+
+  // Nonce rather than a boolean, the same way measureNonce works here: the
+  // officer may want the same view twice and a flag would not fire again.
+  //
+  // THE REF IS WHAT MAKES IT FIRE EXACTLY ONCE. This effect also runs on
+  // MOUNT, which is deliberate -- the button lives in the sidebar and is
+  // reachable from a tab where the map is not rendered at all, so App
+  // switches to the map and bumps the nonce, and the export happens as this
+  // component appears. Without the ref the same pending nonce would export
+  // again every time the officer left the map tab and came back.
+  const exportedRef = useRef(0)
+  useEffect(() => {
+    if (!exportNonce || exportNonce === exportedRef.current) return
+    if (!mapRef.current) return
+    exportedRef.current = exportNonce
+    exportMapSheet(mapRef.current, { onDone: onExported })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [exportNonce])
   useEffect(() => {
     const map = mapRef.current
     if (!map) return

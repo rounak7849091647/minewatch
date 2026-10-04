@@ -1506,7 +1506,7 @@
   },
   "/api/v1/detector/calibration": {
    "get": {
-    "description": "How well the detector separates mining from everything else.\n\nThe measurement lives in data/calibration.json because it is produced by\nrunning real scenes, not by querying the database. Served so the figure\nthat qualifies every satellite finding is reachable from the same place\nthe findings are.",
+    "description": "How well each detector separates mining from everything else.\n\nThe measurement lives in data/calibration*.json because it is produced by\nrunning real scenes, not by querying the database. Served so the figure\nthat qualifies every satellite finding is reachable from the same place\nthe findings are.\n\nBOTH SENSORS, BECAUSE THEY DISAGREE ABOUT WHICH GROUND IS READABLE, and\nthat disagreement is the useful part. Optical cannot interpret Ib Valley\n-- nothing on its mapped workings changed across the window -- and radar\nseparates there at 5.2x. Neither can interpret Ramagundam, because the\nirrigated Godavari valley saturates both controls. Reporting a single\nheadline figure would hide which of those is which.",
     "operationId": "detector_calibration_api_v1_detector_calibration_get",
     "responses": {
      "200": {
@@ -1613,6 +1613,337 @@
           "measured": {
            "type": "boolean"
           },
+          "sensors": {
+           "properties": {
+            "optical": {
+             "properties": {
+              "at_threshold": {
+               "properties": {
+                "aois": {
+                 "type": "number"
+                },
+                "median_separation": {
+                 "type": "number"
+                },
+                "threshold": {
+                 "type": "number"
+                },
+                "worst_off_density_pct": {
+                 "type": "number"
+                },
+                "worst_separation": {
+                 "type": "number"
+                }
+               },
+               "required": [
+                "aois",
+                "median_separation",
+                "threshold",
+                "worst_off_density_pct",
+                "worst_separation"
+               ],
+               "type": "object"
+              },
+              "best_by_worst_case": {
+               "properties": {
+                "aois": {
+                 "type": "number"
+                },
+                "median_separation": {
+                 "type": "number"
+                },
+                "threshold": {
+                 "type": "number"
+                },
+                "worst_off_density_pct": {
+                 "type": "number"
+                },
+                "worst_separation": {
+                 "type": "number"
+                }
+               },
+               "required": [
+                "aois",
+                "median_separation",
+                "threshold",
+                "worst_off_density_pct",
+                "worst_separation"
+               ],
+               "type": "object"
+              },
+              "by_threshold": {
+               "items": {
+                "properties": {
+                 "aois": {
+                  "type": "number"
+                 },
+                 "median_separation": {
+                  "type": "number"
+                 },
+                 "threshold": {
+                  "type": "number"
+                 },
+                 "worst_off_density_pct": {
+                  "type": "number"
+                 },
+                 "worst_separation": {
+                  "type": "number"
+                 }
+                },
+                "required": [
+                 "aois",
+                 "median_separation",
+                 "threshold",
+                 "worst_off_density_pct",
+                 "worst_separation"
+                ],
+                "type": "object"
+               },
+               "type": "array"
+              },
+              "control": {
+               "type": "string"
+              },
+              "control_bias": {
+               "type": "string"
+              },
+              "generated": {
+               "type": "string"
+              },
+              "interpretable_aois": {
+               "type": "number"
+              },
+              "measured": {
+               "type": "boolean"
+              },
+              "set_aside": {
+               "items": {
+                "properties": {
+                 "key": {
+                  "type": "string"
+                 },
+                 "name": {
+                  "type": "string"
+                 },
+                 "why_set_aside": {
+                  "type": "string"
+                 }
+                },
+                "required": [
+                 "key",
+                 "name",
+                 "why_set_aside"
+                ],
+                "type": "object"
+               },
+               "type": "array"
+              },
+              "threshold_in_use": {
+               "type": "number"
+              },
+              "usable_aois": {
+               "type": "number"
+              },
+              "window": {
+               "properties": {
+                "early": {
+                 "type": "string"
+                },
+                "late": {
+                 "type": "string"
+                }
+               },
+               "required": [
+                "early",
+                "late"
+               ],
+               "type": "object"
+              }
+             },
+             "required": [
+              "at_threshold",
+              "best_by_worst_case",
+              "by_threshold",
+              "control",
+              "control_bias",
+              "generated",
+              "interpretable_aois",
+              "measured",
+              "set_aside",
+              "threshold_in_use",
+              "usable_aois",
+              "window"
+             ],
+             "type": "object"
+            },
+            "sar": {
+             "properties": {
+              "at_threshold": {
+               "properties": {
+                "aois": {
+                 "type": "number"
+                },
+                "median_separation": {
+                 "type": "number"
+                },
+                "threshold": {
+                 "type": "number"
+                },
+                "worst_off_density_pct": {
+                 "type": "number"
+                },
+                "worst_separation": {
+                 "type": "number"
+                }
+               },
+               "required": [
+                "aois",
+                "median_separation",
+                "threshold",
+                "worst_off_density_pct",
+                "worst_separation"
+               ],
+               "type": "object"
+              },
+              "best_by_worst_case": {
+               "properties": {
+                "aois": {
+                 "type": "number"
+                },
+                "median_separation": {
+                 "type": "number"
+                },
+                "threshold": {
+                 "type": "number"
+                },
+                "worst_off_density_pct": {
+                 "type": "number"
+                },
+                "worst_separation": {
+                 "type": "number"
+                }
+               },
+               "required": [
+                "aois",
+                "median_separation",
+                "threshold",
+                "worst_off_density_pct",
+                "worst_separation"
+               ],
+               "type": "object"
+              },
+              "by_threshold": {
+               "items": {
+                "properties": {
+                 "aois": {
+                  "type": "number"
+                 },
+                 "median_separation": {
+                  "type": "number"
+                 },
+                 "threshold": {
+                  "type": "number"
+                 },
+                 "worst_off_density_pct": {
+                  "type": "number"
+                 },
+                 "worst_separation": {
+                  "type": "number"
+                 }
+                },
+                "required": [
+                 "aois",
+                 "median_separation",
+                 "threshold",
+                 "worst_off_density_pct",
+                 "worst_separation"
+                ],
+                "type": "object"
+               },
+               "type": "array"
+              },
+              "control": {
+               "type": "string"
+              },
+              "control_bias": {
+               "type": "string"
+              },
+              "generated": {
+               "type": "string"
+              },
+              "interpretable_aois": {
+               "type": "number"
+              },
+              "measured": {
+               "type": "boolean"
+              },
+              "set_aside": {
+               "items": {
+                "properties": {
+                 "key": {
+                  "type": "string"
+                 },
+                 "name": {
+                  "type": "string"
+                 },
+                 "why_set_aside": {
+                  "type": "string"
+                 }
+                },
+                "required": [
+                 "key",
+                 "name",
+                 "why_set_aside"
+                ],
+                "type": "object"
+               },
+               "type": "array"
+              },
+              "threshold_in_use": {
+               "type": "number"
+              },
+              "usable_aois": {
+               "type": "number"
+              },
+              "window": {
+               "properties": {
+                "early": {
+                 "type": "string"
+                },
+                "late": {
+                 "type": "string"
+                }
+               },
+               "required": [
+                "early",
+                "late"
+               ],
+               "type": "object"
+              }
+             },
+             "required": [
+              "at_threshold",
+              "best_by_worst_case",
+              "by_threshold",
+              "control",
+              "control_bias",
+              "generated",
+              "interpretable_aois",
+              "measured",
+              "set_aside",
+              "threshold_in_use",
+              "usable_aois",
+              "window"
+             ],
+             "type": "object"
+            }
+           },
+           "required": [
+            "optical",
+            "sar"
+           ],
+           "type": "object"
+          },
           "set_aside": {
            "items": {
             "properties": {
@@ -1666,6 +1997,7 @@
           "generated",
           "interpretable_aois",
           "measured",
+          "sensors",
           "set_aside",
           "threshold_in_use",
           "usable_aois",

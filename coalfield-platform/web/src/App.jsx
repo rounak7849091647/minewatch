@@ -164,6 +164,8 @@ export default function App() {
   // a boolean only fires the effect on the first press.
   const [measure, setMeasure] = useState('off')
   const [measureNonce, setMeasureNonce] = useState(0)
+  const [exportNonce, setExportNonce] = useState(0)
+  const [sheet, setSheet] = useState(null)
   const [measureText, setMeasureText] = useState('')
   const [measureCount, setMeasureCount] = useState(0)
   // The open 360 panorama, and every catalogued one so the viewer can offer
@@ -1129,6 +1131,24 @@ export default function App() {
                   : 'Clear measurements'}
               </button>
             )}
+            {/* A map sheet. A screenshot of a map is evidence of nothing --
+                it cannot be overlaid, measured or checked against a boundary.
+                This writes a PNG with a .pgw and a .prj beside it, so it
+                drops into QGIS at the right place and the right scale, which
+                is what a GIS cell needs when a notice has to carry a map. */}
+            <button
+              className="tool"
+              onClick={() => { setSheet(null); setView('map'); setExportNonce((n) => n + 1) }}
+            >
+              Save map sheet (PNG + world file)
+            </button>
+            {sheet && (
+              <p className="hint">
+                {sheet.width}×{sheet.height} px at{' '}
+                {sheet.resolution_m} m per pixel, georeferenced in EPSG:3857.
+                Stamped as synthetic, in the image.
+              </p>
+            )}
             {analysis && <button className="tool ghost" onClick={clearAnalysis}>Clear analysis</button>}
           </section>
 
@@ -1181,6 +1201,8 @@ export default function App() {
                 onMeasure={setMeasureText}
                 onMeasureCount={setMeasureCount}
                 onSelectPanorama={setPanorama}
+                exportNonce={exportNonce}
+                onExported={setSheet}
               />
               <Legend
                 layers={layers}

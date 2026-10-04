@@ -55,6 +55,15 @@ OUT = ROOT / "data" / "calibration.json"
 
 DEFAULT_SWEEP = (-0.10, -0.50, 0.05)
 
+# SAR sweeps POSITIVE decibels, and the difference is not cosmetic. An NDVI
+# drop has one direction: vegetation goes away. Radar backscatter moves BOTH
+# ways when ground is excavated -- a pit floor cut smooth reflects the pulse
+# away and gamma-nought falls, the same pit worked in rough benches scatters
+# back and it rises -- so the hit rule is |corrected| > t, not corrected < t.
+# Sweeping it the optical way would score only half of every excavation and
+# report a separation that is wrong in a direction nobody would question.
+DEFAULT_SWEEP_SAR = (1.0, 4.0, 0.5)
+
 # Below this many valid pixels on either side the densities are noise and the
 # AOI is reported as unusable rather than quietly averaged in.
 MIN_PIXELS = 2000
@@ -77,11 +86,17 @@ MIN_ON_DENSITY_PCT = 0.25
 
 
 def _sweep(start, stop, step):
+    """Inclusive sweep, in whichever direction start -> stop runs."""
     step = abs(step)
     out, v = [], start
-    while v >= stop - 1e-9:
-        out.append(round(v, 4))
-        v -= step
+    if stop <= start:
+        while v >= stop - 1e-9:
+            out.append(round(v, 4))
+            v -= step
+    else:
+        while v <= stop + 1e-9:
+            out.append(round(v, 4))
+            v += step
     return out
 
 
@@ -121,10 +136,20 @@ def _working_mask(geoms, transform, crs, shape_hw):
     return burned.astype(bool)
 
 
-def calibrate_aoi(key, cfg, early_w, late_w, thresholds):
+def calibrate_aoi(key, cfg, early_w, late_w, thresholds, *, sar=False):
+    """
+    One AOI, one sensor. Everything below the first three lines is identical
+    between them, which is the point: the control, the mask, the densities and
+    the separation are the same measurement, so the two numbers can be
+    compared. Only the difference raster and the hit rule change.
+    """
     import numpy as np
 
-    d = fs.ndvi_difference(cfg["bbox"], early_w, late_w)
+    if sar:
+        import fetch_sar
+        d = fetch_sar.change(cfg["bbox"], early_w, late_w)
+    else:
+        d = fs.ndvi_difference(cfg["bbox"], early_w, late_w)
     corrected = d["corrected"]
     valid = np.isfinite(corrected)
 
@@ -146,7 +171,8 @@ def calibrate_aoi(key, cfg, early_w, late_w, thresholds):
 
     rows = []
     for t in thresholds:
-        hit = valid & (corrected < t)
+        # Both directions for radar; see DEFAULT_SWEEP_SAR.
+        hit = valid & ((np.abs(corrected) > t) if sar else (corrected < t))
         hit_on = float((hit & working).sum()) * px_ha
         hit_off = float((hit & ~working).sum()) * px_ha
         den_on = 100.0 * hit_on / on_ha
@@ -173,12 +199,31 @@ def calibrate_aoi(key, cfg, early_w, late_w, thresholds):
         "mapped_workings": len(geoms),
         "on_working_ha": round(on_ha, 1),
         "off_working_ha": round(off_ha, 1),
+        "sensor": "Sentinel-1 RTC (SAR)" if sar else "Sentinel-2 L2A (NDVI)",
         "early": d["early"], "late": d["late"],
-        "scene_shift": round(d["scene_shift"], 4),
+        "scene_shift": round(d.get("scene_shift", d.get("scene_shift_db", 0.0)), 4),
         "valid_coverage_pct": round(
             100.0 * d["valid_px"] / max(d["total_px"], 1), 1),
+        **({"polarisation": d.get("polarisation"),
+            "cross_checked_vh": d.get("cross_checked_vh"),
+            "relative_orbit": d.get("relative_orbit"),
+            "stacked_scenes": d.get("stacked")} if sar else {}),
         "rows": rows,
     }
+
+
+def usable_sensor_is_sar(results):
+    """Whether this run measured radar. Read off the results, not a flag, so
+    `--from` re-summarises an old file correctly without being told."""
+    for r in results:
+        if r.get("usable") and "SAR" in (r.get("sensor") or ""):
+            return True
+    return False
+
+
+def _sar_default():
+    import fetch_sar
+    return fetch_sar.CHANGE_DB
 
 
 def interpretable(result, at_threshold):
@@ -212,7 +257,13 @@ def summarise(results, thresholds, at_threshold=None):
     have the most ground in it. AOIs whose control cannot be trusted are named
     and set aside rather than dragging the worst case to zero.
     """
-    at = at_threshold if at_threshold is not None else fs.DEFAULT_THRESHOLD
+    # The default threshold is the SENSOR's, not optical's. Taking
+    # fs.DEFAULT_THRESHOLD for a radar run set every AOI aside as "not
+    # measured at -0.25" -- a sweep in dB has no such row -- and reported that
+    # no control could be trusted, which was not what the numbers said.
+    sar = bool(usable_sensor_is_sar(results))
+    at = (at_threshold if at_threshold is not None
+          else (_sar_default() if sar else fs.DEFAULT_THRESHOLD))
     usable = [r for r in results if r.get("usable")]
     if not usable:
         return {"usable_aois": 0, "interpretable_aois": 0}
@@ -250,7 +301,7 @@ def summarise(results, thresholds, at_threshold=None):
         "set_aside": set_aside,
         "by_threshold": per,
         "best_by_worst_case_separation": best,
-        "current_default": fs.DEFAULT_THRESHOLD,
+        "current_default": _sar_default() if sar else fs.DEFAULT_THRESHOLD,
     }
 
 
@@ -259,13 +310,21 @@ def main(argv=None):
     ap.add_argument("--aoi", action="append",
                     help="limit to these AOI keys (repeatable)")
     ap.add_argument("--years", type=int, default=3)
+    ap.add_argument("--sar", action="store_true",
+                    help="calibrate the Sentinel-1 radar path instead of "
+                         "optical NDVI. Writes calibration_sar.json.")
     ap.add_argument("--sweep", nargs=3, type=float, metavar=("FROM", "TO", "STEP"),
-                    default=list(DEFAULT_SWEEP))
-    ap.add_argument("--out", default=str(OUT))
+                    help="default -0.10 -0.50 0.05 for NDVI, 1.0 4.0 0.5 for SAR")
+    ap.add_argument("--out")
     ap.add_argument("--from", dest="from_file", metavar="calibration.json",
                     help="re-read a previous run and summarise it again "
                          "without refetching a single scene")
     args = ap.parse_args(argv)
+    # A separate file, so a radar run cannot silently replace the optical
+    # calibration the portal and the detector both read.
+    if not args.out:
+        args.out = str(OUT.with_name("calibration_sar.json") if args.sar
+                       else OUT)
 
     if args.from_file:
         prev = json.loads(Path(args.from_file).read_text(encoding="utf-8"))
@@ -280,7 +339,8 @@ def main(argv=None):
     if unknown:
         return print(f"unknown AOI(s): {', '.join(unknown)}") or 1
 
-    thresholds = _sweep(*args.sweep)
+    sweep = args.sweep or (DEFAULT_SWEEP_SAR if args.sar else DEFAULT_SWEEP)
+    thresholds = _sweep(*sweep)
     early_w, late_w = dr.windows(args.years)
     print(f"  {len(keys)} AOI(s) · {early_w} -> {late_w}")
     print(f"  thresholds {thresholds[0]} to {thresholds[-1]} "
@@ -289,7 +349,8 @@ def main(argv=None):
     results = []
     for k in keys:
         try:
-            r = calibrate_aoi(k, dr.AOIS[k], early_w, late_w, thresholds)
+            r = calibrate_aoi(k, dr.AOIS[k], early_w, late_w, thresholds,
+                              sar=args.sar)
         except Exception as e:                                 # noqa: BLE001
             print(f"    {k:12} no result - {type(e).__name__}: {e}")
             results.append({"key": k, "usable": False,
@@ -304,7 +365,9 @@ def main(argv=None):
         for row in r["rows"]:
             sep = ("  —" if row["separation"] is None
                    else f"{row['separation']:6.1f}x")
-            print(f"        {row['threshold']:+.2f}   on "
+            label = (f"{row['threshold']:5.1f}dB" if args.sar
+                     else f"{row['threshold']:+.2f}  ")
+            print(f"        {label}   on "
                   f"{row['on_density_pct']:6.2f}%   off "
                   f"{row['off_density_pct']:6.2f}%   {sep}")
         print()

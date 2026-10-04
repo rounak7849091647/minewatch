@@ -3874,27 +3874,18 @@ def enforcement_review_queue(state: Optional[str] = None,
     }
 
 
-@app.get("/api/v1/detector/calibration")
-def detector_calibration():
-    """
-    How well the detector separates mining from everything else.
-
-    The measurement lives in data/calibration.json because it is produced by
-    running real scenes, not by querying the database. Served so the figure
-    that qualifies every satellite finding is reachable from the same place
-    the findings are.
-    """
+def _calibration_doc(filename, how):
     path = os.path.join(os.path.dirname(os.path.dirname(__file__)),
-                        "data", "calibration.json")
+                        "data", filename)
     try:
         with open(path, encoding="utf-8") as fh:
             doc = json.load(fh)
     except (OSError, ValueError):
         return {"measured": False,
-                "note": ("data/calibration.json does not exist. Run "
-                         "`python data/calibrate.py`. Until then the "
-                         "detector's discriminating power on this ground is "
-                         "unmeasured, which is not the same as good.")}
+                "note": (f"data/{filename} does not exist. Run `{how}`. Until "
+                         f"then the detector's discriminating power on this "
+                         f"ground is unmeasured, which is not the same as "
+                         f"good.")}
     s = doc.get("summary") or {}
     at = s.get("interpreted_at_threshold")
     row = next((r for r in (s.get("by_threshold") or [])
@@ -3912,6 +3903,57 @@ def detector_calibration():
         "control": doc.get("control"),
         "control_bias": doc.get("control_bias"),
         "by_threshold": s.get("by_threshold") or [],
+    }
+
+
+@app.get("/api/v1/detector/calibration")
+def detector_calibration():
+    """
+    How well each detector separates mining from everything else.
+
+    The measurement lives in data/calibration*.json because it is produced by
+    running real scenes, not by querying the database. Served so the figure
+    that qualifies every satellite finding is reachable from the same place
+    the findings are.
+
+    BOTH SENSORS, BECAUSE THEY DISAGREE ABOUT WHICH GROUND IS READABLE, and
+    that disagreement is the useful part. Optical cannot interpret Ib Valley
+    -- nothing on its mapped workings changed across the window -- and radar
+    separates there at 5.2x. Neither can interpret Ramagundam, because the
+    irrigated Godavari valley saturates both controls. Reporting a single
+    headline figure would hide which of those is which.
+    """
+    optical = _calibration_doc("calibration.json", "python data/calibrate.py")
+    sar = _calibration_doc("calibration_sar.json",
+                           "python data/calibrate.py --sar")
+    doc_path = os.path.join(os.path.dirname(os.path.dirname(__file__)),
+                            "data", "calibration.json")
+    try:
+        with open(doc_path, encoding="utf-8") as fh:
+            doc = json.load(fh)
+    except (OSError, ValueError):
+        return {**optical, "sensors": {"optical": optical, "sar": sar}}
+    s = doc.get("summary") or {}
+    at = s.get("interpreted_at_threshold")
+    row = next((r for r in (s.get("by_threshold") or [])
+                if r["threshold"] == at), None)
+    return {
+        "measured": True,
+        "generated": doc.get("generated"),
+        "window": doc.get("window"),
+        "threshold_in_use": s.get("current_default"),
+        "at_threshold": row,
+        "best_by_worst_case": s.get("best_by_worst_case_separation"),
+        "interpretable_aois": s.get("interpretable_aois"),
+        "usable_aois": s.get("usable_aois"),
+        "set_aside": s.get("set_aside") or [],
+        "control": doc.get("control"),
+        "control_bias": doc.get("control_bias"),
+        "by_threshold": s.get("by_threshold") or [],
+        # The optical figures stay at the top level so every existing client
+        # keeps working; the radar ones arrive beside them rather than
+        # replacing anything.
+        "sensors": {"optical": optical, "sar": sar},
     }
 
 

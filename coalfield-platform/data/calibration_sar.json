@@ -1,0 +1,466 @@
+{
+ "generated": "2026-10-04",
+ "window": {
+  "early": "2022-11-01/2023-02-28",
+  "late": "2025-11-01/2026-02-28"
+ },
+ "control": "ground in the same scene that carries no mapped mine outline; identical dates, normalisation and threshold",
+ "control_bias": "OSM outlines are not a complete inventory, so unmapped workings fall in the control and inflate it. The separation reported here is therefore a floor, not a best estimate.",
+ "summary": {
+  "usable_aois": 4,
+  "interpretable_aois": 3,
+  "interpreted_at_threshold": 3.0,
+  "set_aside": [
+   {
+    "key": "ramagundam",
+    "name": "Ramagundam / Godavari Valley",
+    "why_set_aside": "control saturated: 11.826% of non-working ground trips 3.0, so the scene is dominated by change that is not mining"
+   }
+  ],
+  "by_threshold": [
+   {
+    "threshold": 1.0,
+    "worst_separation": 1.45,
+    "median_separation": 1.67,
+    "worst_off_density_pct": 34.614,
+    "aois": 3
+   },
+   {
+    "threshold": 1.5,
+    "worst_separation": 1.96,
+    "median_separation": 2.42,
+    "worst_off_density_pct": 17.879,
+    "aois": 3
+   },
+   {
+    "threshold": 2.0,
+    "worst_separation": 2.64,
+    "median_separation": 3.4,
+    "worst_off_density_pct": 9.481,
+    "aois": 3
+   },
+   {
+    "threshold": 2.5,
+    "worst_separation": 3.34,
+    "median_separation": 4.39,
+    "worst_off_density_pct": 5.499,
+    "aois": 3
+   },
+   {
+    "threshold": 3.0,
+    "worst_separation": 4.1,
+    "median_separation": 5.16,
+    "worst_off_density_pct": 3.765,
+    "aois": 3
+   },
+   {
+    "threshold": 3.5,
+    "worst_separation": 4.93,
+    "median_separation": 5.62,
+    "worst_off_density_pct": 2.871,
+    "aois": 3
+   },
+   {
+    "threshold": 4.0,
+    "worst_separation": 5.78,
+    "median_separation": 5.85,
+    "worst_off_density_pct": 2.267,
+    "aois": 3
+   }
+  ],
+  "best_by_worst_case_separation": {
+   "threshold": 4.0,
+   "worst_separation": 5.78,
+   "median_separation": 5.85,
+   "worst_off_density_pct": 2.267,
+   "aois": 3
+  },
+  "current_default": 3.0
+ },
+ "aois": [
+  {
+   "key": "talcher",
+   "name": "Talcher Coalfield",
+   "state": "Odisha",
+   "district": "Angul",
+   "mineral": "Coal",
+   "usable": true,
+   "mapped_workings": 7,
+   "on_working_ha": 2606.0,
+   "off_working_ha": 30379.8,
+   "sensor": "Sentinel-1 RTC (SAR)",
+   "early": {
+    "id": "S1A_IW_GRDH_1SDV_20221231T001336_20221231T001401_046568_0594A3_rtc",
+    "datetime": "2022-12-31",
+    "scenes": [
+     "2022-12-31",
+     "2022-12-19",
+     "2023-01-12",
+     "2022-12-07"
+    ]
+   },
+   "late": {
+    "id": "S1A_IW_GRDH_1SDV_20251227T001326_20251227T001351_062493_07D4A3_rtc",
+    "datetime": "2025-12-27",
+    "scenes": [
+     "2025-12-27",
+     "2025-12-15",
+     "2026-01-08",
+     "2025-12-03"
+    ]
+   },
+   "scene_shift": 0.5655,
+   "valid_coverage_pct": 100.0,
+   "polarisation": "VV",
+   "cross_checked_vh": true,
+   "relative_orbit": 121,
+   "stacked_scenes": 8,
+   "rows": [
+    {
+     "threshold": 1.0,
+     "on_working_ha": 1513.75,
+     "off_working_ha": 9767.56,
+     "on_density_pct": 58.086,
+     "off_density_pct": 32.152,
+     "separation": 1.81
+    },
+    {
+     "threshold": 1.5,
+     "on_working_ha": 1157.82,
+     "off_working_ha": 4870.0,
+     "on_density_pct": 44.428,
+     "off_density_pct": 16.03,
+     "separation": 2.77
+    },
+    {
+     "threshold": 2.0,
+     "on_working_ha": 898.17,
+     "off_working_ha": 2616.6,
+     "on_density_pct": 34.465,
+     "off_density_pct": 8.613,
+     "separation": 4.0
+    },
+    {
+     "threshold": 2.5,
+     "on_working_ha": 708.32,
+     "off_working_ha": 1622.58,
+     "on_density_pct": 27.18,
+     "off_density_pct": 5.341,
+     "separation": 5.09
+    },
+    {
+     "threshold": 3.0,
+     "on_working_ha": 563.14,
+     "off_working_ha": 1143.85,
+     "on_density_pct": 21.609,
+     "off_density_pct": 3.765,
+     "separation": 5.74
+    },
+    {
+     "threshold": 3.5,
+     "on_working_ha": 450.29,
+     "off_working_ha": 872.19,
+     "on_density_pct": 17.279,
+     "off_density_pct": 2.871,
+     "separation": 6.02
+    },
+    {
+     "threshold": 4.0,
+     "on_working_ha": 362.27,
+     "off_working_ha": 688.73,
+     "on_density_pct": 13.901,
+     "off_density_pct": 2.267,
+     "separation": 6.13
+    }
+   ]
+  },
+  {
+   "key": "joda",
+   "name": "Joda-Barbil Iron Ore Belt",
+   "state": "Odisha",
+   "district": "Keonjhar",
+   "mineral": "Iron Ore",
+   "usable": true,
+   "mapped_workings": 21,
+   "on_working_ha": 1749.4,
+   "off_working_ha": 32693.7,
+   "sensor": "Sentinel-1 RTC (SAR)",
+   "early": {
+    "id": "S1A_IW_GRDH_1SDV_20230109T122052_20230109T122117_046707_059946_rtc",
+    "datetime": "2023-01-09",
+    "scenes": [
+     "2023-01-09",
+     "2022-12-28",
+     "2023-01-21",
+     "2022-12-16"
+    ]
+   },
+   "late": {
+    "id": "S1A_IW_GRDH_1SDV_20260105T122041_20260105T122106_062632_07D9F5_rtc",
+    "datetime": "2026-01-05",
+    "scenes": [
+     "2026-01-05",
+     "2025-12-24",
+     "2026-01-17",
+     "2025-12-12"
+    ]
+   },
+   "scene_shift": 0.1739,
+   "valid_coverage_pct": 92.3,
+   "polarisation": "VV",
+   "cross_checked_vh": true,
+   "relative_orbit": 85,
+   "stacked_scenes": 8,
+   "rows": [
+    {
+     "threshold": 1.0,
+     "on_working_ha": 763.88,
+     "off_working_ha": 9812.93,
+     "on_density_pct": 43.665,
+     "off_density_pct": 30.015,
+     "separation": 1.45
+    },
+    {
+     "threshold": 1.5,
+     "on_working_ha": 491.64,
+     "off_working_ha": 4683.36,
+     "on_density_pct": 28.103,
+     "off_density_pct": 14.325,
+     "separation": 1.96
+    },
+    {
+     "threshold": 2.0,
+     "on_working_ha": 329.08,
+     "off_working_ha": 2332.99,
+     "on_density_pct": 18.811,
+     "off_density_pct": 7.136,
+     "separation": 2.64
+    },
+    {
+     "threshold": 2.5,
+     "on_working_ha": 228.32,
+     "off_working_ha": 1277.1,
+     "on_density_pct": 13.051,
+     "off_density_pct": 3.906,
+     "separation": 3.34
+    },
+    {
+     "threshold": 3.0,
+     "on_working_ha": 165.04,
+     "off_working_ha": 751.49,
+     "on_density_pct": 9.434,
+     "off_density_pct": 2.299,
+     "separation": 4.1
+    },
+    {
+     "threshold": 3.5,
+     "on_working_ha": 123.55,
+     "off_working_ha": 468.78,
+     "on_density_pct": 7.062,
+     "off_density_pct": 1.434,
+     "separation": 4.93
+    },
+    {
+     "threshold": 4.0,
+     "on_working_ha": 94.8,
+     "off_working_ha": 306.7,
+     "on_density_pct": 5.419,
+     "off_density_pct": 0.938,
+     "separation": 5.78
+    }
+   ]
+  },
+  {
+   "key": "ramagundam",
+   "name": "Ramagundam / Godavari Valley",
+   "state": "Telangana",
+   "district": "Peddapalli",
+   "mineral": "Coal",
+   "usable": true,
+   "mapped_workings": 2,
+   "on_working_ha": 1166.9,
+   "off_working_ha": 19908.6,
+   "sensor": "Sentinel-1 RTC (SAR)",
+   "early": {
+    "id": "S1A_IW_GRDH_1SDV_20230110T003039_20230110T003104_046714_05998A_rtc",
+    "datetime": "2023-01-10",
+    "scenes": [
+     "2023-01-10",
+     "2022-12-29",
+     "2023-01-22",
+     "2022-12-17"
+    ]
+   },
+   "late": {
+    "id": "S1A_IW_GRDH_1SDV_20260106T003028_20260106T003053_062639_07DA3D_rtc",
+    "datetime": "2026-01-06",
+    "scenes": [
+     "2026-01-06",
+     "2025-12-25",
+     "2026-01-18",
+     "2025-12-13"
+    ]
+   },
+   "scene_shift": 0.1358,
+   "valid_coverage_pct": 55.5,
+   "polarisation": "VV",
+   "cross_checked_vh": true,
+   "relative_orbit": 92,
+   "stacked_scenes": 8,
+   "rows": [
+    {
+     "threshold": 1.0,
+     "on_working_ha": 709.07,
+     "off_working_ha": 9424.33,
+     "on_density_pct": 60.765,
+     "off_density_pct": 47.338,
+     "separation": 1.28
+    },
+    {
+     "threshold": 1.5,
+     "on_working_ha": 548.73,
+     "off_working_ha": 6251.1,
+     "on_density_pct": 47.024,
+     "off_density_pct": 31.399,
+     "separation": 1.5
+    },
+    {
+     "threshold": 2.0,
+     "on_working_ha": 428.0,
+     "off_working_ha": 4289.91,
+     "on_density_pct": 36.678,
+     "off_density_pct": 21.548,
+     "separation": 1.7
+    },
+    {
+     "threshold": 2.5,
+     "on_working_ha": 337.74,
+     "off_working_ha": 3094.38,
+     "on_density_pct": 28.943,
+     "off_density_pct": 15.543,
+     "separation": 1.86
+    },
+    {
+     "threshold": 3.0,
+     "on_working_ha": 266.34,
+     "off_working_ha": 2354.3,
+     "on_density_pct": 22.824,
+     "off_density_pct": 11.826,
+     "separation": 1.93
+    },
+    {
+     "threshold": 3.5,
+     "on_working_ha": 208.9,
+     "off_working_ha": 1874.86,
+     "on_density_pct": 17.902,
+     "off_density_pct": 9.417,
+     "separation": 1.9
+    },
+    {
+     "threshold": 4.0,
+     "on_working_ha": 162.15,
+     "off_working_ha": 1532.03,
+     "on_density_pct": 13.896,
+     "off_density_pct": 7.695,
+     "separation": 1.81
+    }
+   ]
+  },
+  {
+   "key": "ib-valley",
+   "name": "Ib Valley Coalfield",
+   "state": "Odisha",
+   "district": "Jharsuguda",
+   "mineral": "Coal",
+   "usable": true,
+   "mapped_workings": 1,
+   "on_working_ha": 139.7,
+   "off_working_ha": 37987.7,
+   "sensor": "Sentinel-1 RTC (SAR)",
+   "early": {
+    "id": "S1A_IW_GRDH_1SDV_20230105T002118_20230105T002143_046641_059721_rtc",
+    "datetime": "2023-01-05",
+    "scenes": [
+     "2023-01-05",
+     "2022-12-24",
+     "2023-01-17",
+     "2022-12-12"
+    ]
+   },
+   "late": {
+    "id": "S1A_IW_GRDH_1SDV_20260101T002107_20260101T002132_062566_07D76A_rtc",
+    "datetime": "2026-01-01",
+    "scenes": [
+     "2026-01-01",
+     "2025-12-20",
+     "2026-01-13",
+     "2025-12-08"
+    ]
+   },
+   "scene_shift": 0.1729,
+   "valid_coverage_pct": 100.0,
+   "polarisation": "VV",
+   "cross_checked_vh": true,
+   "relative_orbit": 19,
+   "stacked_scenes": 8,
+   "rows": [
+    {
+     "threshold": 1.0,
+     "on_working_ha": 80.85,
+     "off_working_ha": 13149.18,
+     "on_density_pct": 57.866,
+     "off_density_pct": 34.614,
+     "separation": 1.67
+    },
+    {
+     "threshold": 1.5,
+     "on_working_ha": 60.34,
+     "off_working_ha": 6791.76,
+     "on_density_pct": 43.186,
+     "off_density_pct": 17.879,
+     "separation": 2.42
+    },
+    {
+     "threshold": 2.0,
+     "on_working_ha": 45.02,
+     "off_working_ha": 3601.74,
+     "on_density_pct": 32.222,
+     "off_density_pct": 9.481,
+     "separation": 3.4
+    },
+    {
+     "threshold": 2.5,
+     "on_working_ha": 33.71,
+     "off_working_ha": 2088.76,
+     "on_density_pct": 24.127,
+     "off_density_pct": 5.499,
+     "separation": 4.39
+    },
+    {
+     "threshold": 3.0,
+     "on_working_ha": 25.47,
+     "off_working_ha": 1341.61,
+     "on_density_pct": 18.229,
+     "off_density_pct": 3.532,
+     "separation": 5.16
+    },
+    {
+     "threshold": 3.5,
+     "on_working_ha": 19.38,
+     "off_working_ha": 937.22,
+     "on_density_pct": 13.871,
+     "off_density_pct": 2.467,
+     "separation": 5.62
+    },
+    {
+     "threshold": 4.0,
+     "on_working_ha": 14.87,
+     "off_working_ha": 691.24,
+     "on_density_pct": 10.643,
+     "off_density_pct": 1.82,
+     "separation": 5.85
+    }
+   ]
+  }
+ ]
+}
