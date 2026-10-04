@@ -1,0 +1,97 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  The delivery API. DECISIONS.md D4 commits to Java 21 and Spring Boot 3;
+  api/ (FastAPI) is the prototype and stays the reference implementation
+  until a route has moved.
+
+  HOW A ROUTE MOVES, from D4: a route moves to Java only when the contract
+  check and check_api_live.py both pass against it, and moving back is a
+  gateway weight change. So this service does not reimplement the
+  platform. It takes routes one group at a time, behind Kong, and the same
+  checks that hold the Python API to contract/openapi.json hold this one, so
+  there is no second definition of correct.
+
+  The first group is /api/v1/ref/*: seven read-only endpoints with frozen
+  response shapes. They are deliberately the dullest routes in the contract,
+  because the thing being proved first is not SQL. It is that a Java request
+  sets app.scope, app.district_ids and app.sensitive on its connection
+  exactly as api/main.py's db() does, so db/04_security.sql's row-level
+  policies apply to it. A service that returned the right JSON without that
+  would serve every district to everyone while looking correct.
+-->
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+
+  <parent>
+    <groupId>org.springframework.boot</groupId>
+    <artifactId>spring-boot-starter-parent</artifactId>
+    <version>3.3.5</version>
+    <relativePath/>
+  </parent>
+
+  <groupId>in.gov.minewatch</groupId>
+  <artifactId>minewatch-api</artifactId>
+  <version>0.1.0</version>
+  <name>MineWatch delivery API</name>
+
+  <properties>
+    <java.version>21</java.version>
+    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+  </properties>
+
+  <dependencies>
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-web</artifactId>
+    </dependency>
+
+    <!-- JDBC, not JPA. These endpoints are hand-written SQL against views
+         that already exist, and an ORM would add a second description of a
+         schema that db/01_schema.sql already defines. -->
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-jdbc</artifactId>
+    </dependency>
+
+    <dependency>
+      <groupId>org.postgresql</groupId>
+      <artifactId>postgresql</artifactId>
+      <scope>runtime</scope>
+    </dependency>
+
+    <!-- Resource-server JWT validation. Kong verifies the signature at the
+         gateway and this verifies it again, which is the same belt-and-braces
+         api/main.py applies: the gateway guards the front door, and the
+         service does not assume it is the only way in. -->
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-oauth2-resource-server</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-security</artifactId>
+    </dependency>
+
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-actuator</artifactId>
+    </dependency>
+
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-test</artifactId>
+      <scope>test</scope>
+    </dependency>
+  </dependencies>
+
+  <build>
+    <plugins>
+      <plugin>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-maven-plugin</artifactId>
+      </plugin>
+    </plugins>
+  </build>
+</project>

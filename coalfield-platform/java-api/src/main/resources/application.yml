@@ -1,0 +1,51 @@
+# The delivery API's configuration.
+#
+# Every value comes from the environment with a development fallback, the same
+# arrangement as .env.example and docker-compose.yml. A credential in this
+# file would be a credential in git.
+
+server:
+  port: ${SERVER_PORT:8090}
+
+spring:
+  application:
+    name: minewatch-api
+  datasource:
+    # The NON-OWNER role. Row-level security does not apply to a table's
+    # owner, so connecting as POSTGRES_USER would make db/04_security.sql
+    # inert while leaving everything looking correct.
+    url: ${DATABASE_URL:jdbc:postgresql://localhost:5432/coalwatch}
+    username: ${MINEWATCH_APP_USER:minewatch_app}
+    password: ${MINEWATCH_APP_PASSWORD:app}
+    hikari:
+      # Claims are set per transaction with is_local = true, so a pooled
+      # connection cannot carry one officer's districts into another's query.
+      maximum-pool-size: ${DB_POOL_MAX:10}
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          # TWO URLs, not one, and they are genuinely different machines'
+          # views of the same server. OIDC_ISSUER is what the TOKEN claims --
+          # the address the browser was redirected to. OIDC_JWKS_URL is where
+          # THIS CONTAINER can reach the keys, which is the service name on
+          # the compose network. Setting issuer-uri alone makes Spring fetch
+          # discovery from the browser's address, which does not resolve in
+          # here; api/main.py splits them for the same reason.
+          jwk-set-uri: ${OIDC_JWKS_URL:}
+
+minewatch:
+  # Validated against the token's iss claim. Empty disables authentication,
+  # and /api/v1/health says so in its "auth" field rather than leaving a
+  # reader to guess.
+  issuer: ${OIDC_ISSUER:}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      probes:
+        enabled: true

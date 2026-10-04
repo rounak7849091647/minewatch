@@ -6,6 +6,43 @@ joining would otherwise re-litigate it.
 
 ---
 
+## D9 · The Java delivery API starts with /ref, and Kong decides what has moved
+**2 Oct 2026 · architecture · implements D4**
+
+D4 committed to Java 21 and Spring Boot 3 and nothing had been built. The
+service now exists at `coalfield-platform/java-api/` and serves the first
+group of routes: the seven under `/api/v1/ref/*`.
+
+**Those seven were chosen for being dull.** What the first migration has to
+prove is not that Java can run SQL. It is that a Java request carries
+`app.scope`, `app.district_ids` and `app.sensitive` onto its connection, so
+`db/04_security.sql`'s policies apply to it — a service returning correct JSON
+without that would serve every district to everyone while looking right.
+`/ref/states` counts mines through those policies, which makes it a scoping
+test wearing a reference-data costume. Verified: the Executive reads
+41/68/31, a Field Officer reads 0/0/3, and both backends agree exactly.
+
+**Kong decides what has moved, by path prefix.** `minewatch-java` carries
+`/api/v1/ref`; everything else falls through to `minewatch-api`. Kong matches
+the longest prefix first, so neither service knows about the other. Proved by
+stopping the Java container: `/ref/states` returned 502 while `/mines`
+returned 200. Moving a route back is deleting a line in `kong/kong.yml`.
+
+**The gate from D4 held.** All seven endpoints return byte-identical JSON to
+the Python ones, and `check_api_live.py` and `contract.py check --base`
+both pass through the gateway with the routes split across two services. The
+frozen contract is what makes that checkable: there is one definition of
+correct and two implementations answering to it.
+
+**One difference worth stating.** `set_config()` is called with `is_local =
+true` here and `false` in Python. psycopg opens a connection per request and
+closes it; Hikari pools them, so without the transaction scope one officer's
+districts would persist into the next request that borrowed the connection.
+
+**Open:** 86 routes remain on Python, and the heavy ones are the spatial
+analyses, where PostGIS does the work and the service shapes JSON. Nothing
+about this slice says those will be as simple.
+
 ## D8 · Document binaries go through an interface; no broker, no search cluster, no model
 **30 Sep 2026 · architecture**
 
