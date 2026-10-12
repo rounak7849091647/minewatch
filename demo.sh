@@ -218,7 +218,15 @@ start() {
     ok "Keycloak is serving the minewatch realm"
 
     step "Publishing the map layers to GeoServer"
-    if ./geoserver/init-geoserver.sh >/tmp/minewatch-geoserver.log 2>&1; then
+    # AT THE PORT WE ACTUALLY CHOSE. init-geoserver.sh defaults to
+    # localhost:8080, and this script moves GeoServer when something already
+    # holds that port -- so on a machine with a conflict the publication
+    # waited two minutes for a GeoServer that was healthy on another port and
+    # then reported the map would be blank. The container is reachable from
+    # here on whatever we recorded.
+    gs_port=$(grep '^GEOSERVER_PORT=' .env 2>/dev/null | tail -1 | cut -d= -f2)
+    if GS="http://localhost:${gs_port:-8080}/geoserver" \
+       ./geoserver/init-geoserver.sh >/tmp/minewatch-geoserver.log 2>&1; then
         ok "layers published"
     else
         bad "GeoServer publication failed — the map's WMS layers will be blank"

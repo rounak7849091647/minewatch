@@ -4897,7 +4897,7 @@ def main():
         case_store.CaseStore(ROOT / "data" / "enforcement_cases.json"))
     Handler.storage = StorageApi(M)
     Handler.filing = FilingApi(M)
-    Handler.exports = ExportApi(A, Handler)
+    Handler.exports = ExportApi(Handler.api, Handler)
     Handler.records = RecordsApi(Handler.exports)
     Handler.notify = NotifyApi(M)
     Handler.queue = QueueApi(ROOT / "data" / "review_queue.json")

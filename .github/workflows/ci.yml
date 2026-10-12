@@ -370,6 +370,13 @@ jobs:
         # how one view came to take 1.1 s over 12,180 geodesic distances.
         run: psql -h localhost -U coal -d minewatch -v ON_ERROR_STOP=1 -q -f db/10_spatial_indexes.sql
 
+      - name: Load the protected-conflict cache
+        # The spatial join the owner computes once, because RLS makes the
+        # index unusable for the application role. The security that the
+        # policies used to provide now lives in a SECURITY DEFINER function,
+        # which the jurisdiction check asserts.
+        run: psql -h localhost -U coal -d minewatch -v ON_ERROR_STOP=1 -q -f db/11_conflict_cache.sql
+
       - name: Royalty agrees between Python and SQL
         # Every seeded demand, recomputed with api/royalty.py and compared to
         # the view, to the paisa. The preview used to charge all ten minerals

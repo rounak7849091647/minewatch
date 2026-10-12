@@ -61,20 +61,14 @@ PLAN = [
     ("/api/v1/mines?limit=100",               30, 2000,  "the register"),
     ("/api/v1/spatial/mines.geojson",         20, 4000,  "the map's main layer"),
     ("/api/v1/mis/summary",                   20, 4000,  "the dashboard"),
-    # MEASURED BUT NOT BUDGETED, and the distinction is deliberate. This is
-    # the one endpoint that misses the latency an officer would accept: about
-    # 3 s with nobody else asking and 7 s at p95 under ten callers. The cause
-    # is known and measured -- row-level security stops the planner using the
-    # spatial index in the join, 125 ms as the owner against 3,226 ms as
-    # minewatch_app -- and is recorded in DECISIONS.md D17.
-    #
-    # It is NOT given a budget it currently meets. A budget raised to fit the
-    # present number is a budget that means nothing, which is the failure this
-    # file's header warns about. It is measured and printed on every run so
-    # the number cannot quietly get worse, and it does not fail the check,
-    # because a check that is red for a known and recorded reason trains
-    # people to ignore red.
-    ("/api/v1/analytics/risk-watchlist",      20, None,  "the watchlist"),
+    # BUDGETED AGAIN, on merit. This was the one endpoint without a budget:
+    # about 3 s serial and 16.6 s at p95 on a runner, because row-level
+    # security stopped the planner using the spatial index in
+    # v_protected_conflict's join. db/11_conflict_cache.sql moved that join
+    # into a materialized view the owner computes -- 1,350 ms to 4 ms -- and
+    # the endpoint now sits near the dashboard's cost, so it gets the
+    # dashboard's budget. See DECISIONS.md D17 for what remains.
+    ("/api/v1/analytics/risk-watchlist",      20, 4000,  "the watchlist"),
     ("/api/v1/spatial/analysis/pit-beyond",   10, 6000,  "a spatial analysis"),
     ("/api/v1/ogc/records/collections/minewatch/items", 20, 2000, "the catalogue"),
 ]

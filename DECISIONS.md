@@ -47,17 +47,58 @@ more the less CPU there is. A pilot on modest departmental hardware would be
 worse again, so this is a thing to settle before real volumes rather than
 after.
 
-**Not fixed here, deliberately.** The plausible routes — marking policy
-functions `LEAKPROOF`, materialising the conflict view, or giving the
-watchlist a narrower query that does not fan out across eight policed views —
-each change either the security posture or the meaning of the number, and
-neither belongs in a session that was closing other work. It is recorded with
-the measurements so the next person starts from evidence.
+**Fixed, on 12 Oct 2026, by materialising the join** —
+`db/11_conflict_cache.sql`. The spatial work is done once by the owner, who
+is not subject to RLS and therefore does get the index; jurisdiction is then
+applied to sixty-nine rows instead of twelve thousand candidate pairs.
 
-**The load check does NOT budget this endpoint.** It measures it, prints the
-p95 on every run so it cannot quietly get worse, and points here. A budget
-raised to fit the present number is a budget that means nothing, and a check
-that is red for a known recorded reason trains people to ignore red.
+| | before | after |
+|---|---|---|
+| `v_protected_conflict` as `minewatch_app` | 1,349 ms | **4 ms** |
+| `/analytics/risk-watchlist`, serial | ~3,100 ms | **~1,300 ms** |
+| the same at p95, ten concurrent | 6,946 ms | **2,461 ms** |
+
+It now has a latency budget again, and meets it on merit rather than by the
+budget being raised.
+
+**THE SECURITY MOVED, AND THAT IS THE PART TO READ CAREFULLY.** A
+materialized view cannot carry row-level security — PostgreSQL does not
+support it — so the cache is not granted to `minewatch_app` at all and the
+only way to it is a `SECURITY DEFINER` function that reapplies both rules the
+policies were enforcing: `governance.mine_in_scope(mine_id)`, and clearance
+for a conflict involving an eco-sensitive layer. Those two lines are the
+whole protection for that view now. `data/check_security.py` grew six
+assertions against the live database — the cache is unreadable directly, a
+district session sees fewer conflicts, an uncleared one sees no eco-sensitive
+conflict at all, an unscoped one sees none — and that is the only reason this
+is an acceptable trade.
+
+**It was readable the moment it was created.** `04_security.sql` carries
+`ALTER DEFAULT PRIVILEGES ... GRANT SELECT ON TABLES` for these schemas so
+that a new table does not silently become invisible to the application. A
+materialized view is a table for that purpose, so the cache was granted
+automatically and a direct `SELECT` returned all sixty-nine rows with no
+jurisdiction applied — measured, not feared. A rule written to prevent one
+silent failure caused another. The revoke is now explicit and asserted.
+
+**What remains, and why it was left.** Two more views in the same fused query
+carry the same pattern at an order of magnitude less cost:
+`v_forest_violation` at 225 ms and `v_mine_overlap` at 151 ms. Caching those
+would buy perhaps another 350 ms and would double the amount of hand-written
+security — two more definer functions, two more staleness surfaces, two more
+places for the jurisdiction rules to drift from the policies they replace.
+That is a poor trade and it is not being made.
+
+**Staleness is carried, not hidden.** Every cached row has `computed_at`, and
+`spatial.refresh_conflicts()` rebuilds it. Boundaries and reference layers
+change rarely; a proximity figure that is quietly three weeks old would be
+worse than a slow one.
+
+**The load check budgets this endpoint again**, at the dashboard's 4,000 ms,
+and it passes at 2,461 ms. While it was unfixed the check measured it,
+printed the p95 on every run so it could not quietly get worse, and pointed
+here — because a budget raised to fit the present number means nothing, and a
+check that is red for a known recorded reason trains people to ignore red.
 
 ## D16 · Three loops closed: the mechanism is built, the appointment is not
 **4 Oct 2026 · workflow · closes D11 and D12**
@@ -546,7 +587,7 @@ information — the commonest way a decision gets re-litigated here.
 | Automated change detection: a UAT commitment or an enhancement | SRS | PM | **Now answerable with a number.** D7: separation on real ground is 1.7×–2.4×, measured. Committing it as a UAT criterion means committing to that, and `data/calibrate.py` re-measures it on demand. |
 | Band-edge convention for non-coal minerals (see D5) | before real royalty data | domain + Department | Unchanged, and still ahead of any real royalty figure. |
 | §16.4 evidence position on turnover and prior experience | **pre-award, blocking** | finance / BD | Unchanged. The only item here that blocks the bid rather than the build. |
-| How to make jurisdiction-scoped spatial queries fast | before a pilot with real volumes | architecture | **New (D17).** RLS costs 25× on the fused watchlist query, measured. The options — LEAKPROOF policy functions, a materialised conflict view, or a narrower watchlist query — trade security posture or meaning against speed, so it is a decision rather than a fix. |
+| ~~How to make jurisdiction-scoped spatial queries fast~~ | — | — | **Closed by D17.** Materialised, with the jurisdiction rules moved into a definer function and asserted. Two smaller views keep the pattern at a tenth of the cost; the trade to cache those was judged not worth doubling the hand-written security. |
 | ~~Who approves a filed document~~ | — | — | **Closed by D16.** The mechanism is built and the roles are a table; which officers hold them is the Department's register, which is where it belonged. |
 | Supplementary demands: WHEN to raise one | SRS | Department + finance | **Narrowed by D16.** The platform can now raise one and charges it at the original's own rate. What remains open is the policy — a supplementary demand restarts a clock and may need a hearing — not the capability. |
 | Shapefile export, and which SMS/email gateway the department will issue credentials for | SRS | Department IT | **New (D13).** Both are supplier questions, not engineering ones: `MINEWATCH_NOTIFY` takes an smtp:// or webhook:// URL today, and shapefile is one dependency and a day whenever a department requires it. |
