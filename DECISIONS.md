@@ -81,13 +81,30 @@ automatically and a direct `SELECT` returned all sixty-nine rows with no
 jurisdiction applied — measured, not feared. A rule written to prevent one
 silent failure caused another. The revoke is now explicit and asserted.
 
-**What remains, and why it was left.** Two more views in the same fused query
-carry the same pattern at an order of magnitude less cost:
-`v_forest_violation` at 225 ms and `v_mine_overlap` at 151 ms. Caching those
-would buy perhaps another 350 ms and would double the amount of hand-written
-security — two more definer functions, two more staleness surfaces, two more
-places for the jurisdiction rules to drift from the policies they replace.
-That is a poor trade and it is not being made.
+**What remains — and the CI number weakens the case for leaving it.** Two
+more views in the same fused query carry the same pattern at an order of
+magnitude less cost on a laptop: `v_forest_violation` at 225 ms and
+`v_mine_overlap` at 151 ms. On that basis caching them buys ~350 ms for two
+more definer functions, two more staleness surfaces and two more places for
+the jurisdiction rules to drift. A poor trade.
+
+**But the improvement is much smaller on slow hardware than on a laptop:**
+
+| | laptop p95 | CI runner p95 |
+|---|---|---|
+| before | 6,946 ms | 16,608 ms |
+| after | 2,461 ms | **11,273 ms** |
+| improvement | 2.8× | **1.5×** |
+
+The remaining work is proportionally *more* expensive on a constrained
+machine — the laptop-to-CI ratio went from 5.4× to 8.7× after the fix — which
+means the two uncached views dominate there in a way the laptop measurement
+hides. 11.3 s is still too slow for a screen an officer opens routinely.
+
+So the trade above is **not settled for a pilot on departmental hardware**,
+and the honest position is that this was measured on the wrong machine to
+decide it. Measure the two remaining views on the target hardware before
+concluding they are cheap.
 
 **Staleness is carried, not hidden.** Every cached row has `computed_at`, and
 `spatial.refresh_conflicts()` rebuilds it. Boundaries and reference layers
