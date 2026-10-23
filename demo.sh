@@ -70,10 +70,18 @@ port_holder() {  # port -> "ours", or a description, or non-zero if free
     # container is not: another docker project on this machine publishes 8080
     # too, and reporting that as "already ours" sent the stack into a compose
     # failure that reads like a Docker bug.
-    if docker ps --filter 'name=coalwatch-' --format '{{.Ports}}' 2>/dev/null \
-         | grep -q ":$1->"; then
-        echo ours; return 0
-    fi
+    #
+    # Captured and matched, not piped into grep -q. This one is in fact safe --
+    # seven containers of port mappings fit the 64 KB pipe buffer, so docker ps
+    # finishes writing and exits before grep can break the pipe under it -- but
+    # "safe because the output is smaller than a pipe buffer" is an argument I
+    # would rather not have to make again, having just got it wrong where the
+    # output was 200 KB. See wms_ok.
+    local published
+    published=$(docker ps --filter 'name=coalwatch-' --format '{{.Ports}}' 2>/dev/null)
+    case "$published" in
+        *":$1->"*) echo ours; return 0 ;;
+    esac
     name=$(ps -p "$pid" -o comm= 2>/dev/null | head -1 | sed 's|.*/||' | cut -c1-20)
     echo "${name:-another process} (pid $pid)"
 }
