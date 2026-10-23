@@ -227,10 +227,15 @@ caps=$(curl -sf -u "$AUTH" \
 
 # Every layer this script published, not a hand-picked four. A fixed subset
 # certifies the layers it names and says nothing about the rest.
+# Matched on a variable rather than piped into grep -q: with pipefail set, the
+# early exit of grep -q on a match leaves the left-hand side of the pipe with a
+# broken pipe, and the pipeline then reports the failure of a successful match.
+# demo.sh had precisely this bug and claimed these layers were missing.
 for layer in "${PUBLISHED[@]}"; do
-  echo "$caps" | grep -q "${WS}:${layer}" \
-    || fail "layer ${layer} is missing from the WFS capabilities document"
-  echo "  ok  ${WS}:${layer}"
+  case "$caps" in
+    *"${WS}:${layer}"*) echo "  ok  ${WS}:${layer}" ;;
+    *) fail "layer ${layer} is missing from the WFS capabilities document" ;;
+  esac
 done
 
 echo

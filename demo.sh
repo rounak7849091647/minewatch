@@ -210,9 +210,21 @@ gs_base() {
 # up blank with every container healthy -- which is exactly how a blank map
 # once got past this script and under the banner saying Ready. So look for a
 # layer we actually publish.
+#
+# Note there is no pipe into grep here, and that is not a style preference.
+# `curl ... | grep -q` under `set -o pipefail` reports FAILURE when it
+# succeeds: grep -q exits the moment it matches, curl loses the pipe it was
+# still writing 200 KB into and dies of SIGPIPE with status 23, and pipefail
+# takes the rightmost non-zero status. The first version of this function did
+# exactly that and announced a blank map over a perfectly good one. It passed
+# when I tried it by hand, because my interactive shell is zsh and the race
+# falls the other way there. Read the document into a variable and match on it.
 wms_ok() {
-    curl -fs "$(gs_base)/minewatch/wms?service=WMS&version=1.3.0&request=GetCapabilities" \
-        2>/dev/null | grep -q '<Name>mine_boundary</Name>'
+    local caps
+    caps=$(curl -fs "$(gs_base)/minewatch/wms?service=WMS&version=1.3.0&request=GetCapabilities" \
+           2>/dev/null) || return 1
+    case "$caps" in *"<Name>mine_boundary</Name>"*) return 0 ;; esac
+    return 1
 }
 
 start() {
