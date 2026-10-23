@@ -196,6 +196,25 @@ db_seeded() {
 
 http_ok() { curl -fs -o /dev/null "$1" 2>/dev/null; }
 
+# Where GeoServer ended up. check_ports may have moved it off 8080 and recorded
+# the choice in .env; publishing and checking must agree about that, so they
+# both ask here rather than each re-deriving it.
+gs_base() {
+    local p
+    p=$(grep '^GEOSERVER_PORT=' .env 2>/dev/null | tail -1 | cut -d= -f2)
+    echo "http://localhost:${p:-8080}/geoserver"
+}
+
+# Not "is GeoServer up". An empty workspace answers GetCapabilities with a
+# perfectly valid document that lists no layers at all, and the map then comes
+# up blank with every container healthy -- which is exactly how a blank map
+# once got past this script and under the banner saying Ready. So look for a
+# layer we actually publish.
+wms_ok() {
+    curl -fs "$(gs_base)/minewatch/wms?service=WMS&version=1.3.0&request=GetCapabilities" \
+        2>/dev/null | grep -q '<Name>mine_boundary</Name>'
+}
+
 start() {
     need_docker
     check_ports
@@ -224,8 +243,7 @@ start() {
     # waited two minutes for a GeoServer that was healthy on another port and
     # then reported the map would be blank. The container is reachable from
     # here on whatever we recorded.
-    gs_port=$(grep '^GEOSERVER_PORT=' .env 2>/dev/null | tail -1 | cut -d= -f2)
-    if GS="http://localhost:${gs_port:-8080}/geoserver" \
+    if GS="$(gs_base)" \
        ./geoserver/init-geoserver.sh >/tmp/minewatch-geoserver.log 2>&1; then
         ok "layers published"
     else
@@ -257,6 +275,8 @@ status() {
     http_ok "$KEYCLOAK/realms/minewatch/.well-known/openid-configuration" \
                                        && ok "sign-in         $KEYCLOAK" \
                                        || { bad "Keycloak is not answering"; bad_count=1; }
+    wms_ok                             && ok "map layers      $(gs_base)" \
+                                       || { bad "the map's WMS layers are missing — the map will come up blank"; bad_count=1; }
 
     say ""
     docker compose ps --format '  {{.Name}}\t{{.Status}}' 2>/dev/null
@@ -286,6 +306,9 @@ BANNER
         say ""
         bad "Not ready. Try:  ./demo.sh start"
     fi
+    # start() ends in status(), so this is also how a failed start reports
+    # itself to whoever ran it -- a shell, or CI.
+    return "$bad_count"
 }
 
 stop() {
