@@ -506,6 +506,7 @@ export default function MapView({
   measure = 'off', measureNonce = 0, onMeasure, onMeasureCount,
   onSelectPanorama,
   exportNonce = 0, onExported,
+  tableLayer = null, onTableRows, zoomToFeature = null,
 }) {
   const elRef = useRef(null)
   const mapRef = useRef(null)
@@ -1179,6 +1180,54 @@ export default function MapView({
   }, [measureNonce])
 
   useEffect(() => { mapRef.current && mapRef.current.render() }, [swipe])
+
+  // ---- attribute table --------------------------------------------------
+  //
+  // READ OFF THE LAYER THAT IS DRAWN, not fetched again. The table has to
+  // show the rows the officer is looking at: the same features, after the
+  // same filters, carrying the same properties the style used. Re-fetching
+  // would give a second answer that is usually the same and occasionally is
+  // not, and the one time it differs is the time somebody is comparing the
+  // table against the map.
+  useEffect(() => {
+    if (!onTableRows) return
+    const entry = tableLayer && srcRef.current[tableLayer]
+    if (!entry) { onTableRows(null); return }
+    const read = () => {
+      const feats = entry.source.getFeatures()
+      onTableRows({
+        layer: tableLayer,
+        rows: feats.map((f, i) => ({
+          __id: f.getId() ?? i,
+          ...f.getProperties(),
+          geometry: undefined,
+        })),
+      })
+    }
+    read()
+    // A layer still loading would otherwise table as empty and stay that way.
+    entry.source.on('featuresloadend', read)
+    entry.source.on('addfeature', read)
+    return () => {
+      entry.source.un('featuresloadend', read)
+      entry.source.un('addfeature', read)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tableLayer, layers, analysisLayers])
+
+  useEffect(() => {
+    if (zoomToFeature == null || !mapRef.current || !tableLayer) return
+    const entry = srcRef.current[tableLayer]
+    if (!entry) return
+    const feats = entry.source.getFeatures()
+    const f = feats.find((x, i) => (x.getId() ?? i) === zoomToFeature)
+    const geom = f && f.getGeometry()
+    if (!geom) return
+    mapRef.current.getView().fit(geom.getExtent(), {
+      padding: [80, 80, 80, 80], maxZoom: 16, duration: 400,
+    })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [zoomToFeature])
 
   // Nonce rather than a boolean, the same way measureNonce works here: the
   // officer may want the same view twice and a flag would not fire again.

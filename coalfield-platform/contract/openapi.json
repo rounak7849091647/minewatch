@@ -8666,6 +8666,231 @@
     "summary": "Ogc Conformance"
    }
   },
+  "/api/v1/ogc/records": {
+   "get": {
+    "description": "The catalogue. OGC API - Records, which is what OGC published to replace\nCSW -- the standard an evaluator usually means by \"no catalogue\", and one\nGeoServer serves only with an extension this image does not carry.\n\nWhat it answers is the question nobody could ask: WHAT DOES THIS PLATFORM\nPUBLISH? Ten feature collections, a STAC collection, eleven export\ndatasets and eight map layers were each reachable only by knowing their\nown endpoint.",
+    "operationId": "records_landing_api_v1_ogc_records_get",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     }
+    },
+    "summary": "Records Landing"
+   }
+  },
+  "/api/v1/ogc/records/collections": {
+   "get": {
+    "operationId": "records_collections_api_v1_ogc_records_collections_get",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     }
+    },
+    "summary": "Records Collections"
+   }
+  },
+  "/api/v1/ogc/records/collections/{catalogue_id}": {
+   "get": {
+    "operationId": "records_collection_api_v1_ogc_records_collections__catalogue_id__get",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "catalogue_id",
+      "required": true,
+      "schema": {
+       "title": "Catalogue Id",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Records Collection"
+   }
+  },
+  "/api/v1/ogc/records/collections/{catalogue_id}/items": {
+   "get": {
+    "description": "The records themselves.\n\n`q` is a plain substring over title, description and keywords rather than\na full-text index. The catalogue has tens of records, not millions, and a\nranked index over thirty rows would be machinery pretending to be\ncapability.",
+    "operationId": "records_items_api_v1_ogc_records_collections__catalogue_id__items_get",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "catalogue_id",
+      "required": true,
+      "schema": {
+       "title": "Catalogue Id",
+       "type": "string"
+      }
+     },
+     {
+      "in": "query",
+      "name": "q",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Q"
+      }
+     },
+     {
+      "in": "query",
+      "name": "type",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Type"
+      }
+     },
+     {
+      "in": "query",
+      "name": "limit",
+      "required": false,
+      "schema": {
+       "default": 100,
+       "maximum": 5000,
+       "minimum": 1,
+       "title": "Limit",
+       "type": "integer"
+      }
+     },
+     {
+      "in": "query",
+      "name": "offset",
+      "required": false,
+      "schema": {
+       "default": 0,
+       "minimum": 0,
+       "title": "Offset",
+       "type": "integer"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Records Items"
+   }
+  },
+  "/api/v1/ogc/records/collections/{catalogue_id}/items/{record_id}": {
+   "get": {
+    "operationId": "records_item_api_v1_ogc_records_collections__catalogue_id__items__record_id__get",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "catalogue_id",
+      "required": true,
+      "schema": {
+       "title": "Catalogue Id",
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "record_id",
+      "required": true,
+      "schema": {
+       "title": "Record Id",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Records Item"
+   }
+  },
+  "/api/v1/ogc/records/conformance": {
+   "get": {
+    "operationId": "records_conformance_api_v1_ogc_records_conformance_get",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     }
+    },
+    "summary": "Records Conformance"
+   }
+  },
   "/api/v1/ogc/stac": {
    "get": {
     "operationId": "stac_root_api_v1_ogc_stac_get",

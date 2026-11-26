@@ -14,6 +14,9 @@
 # cost is that a 500 on the datastore create then looks exactly like success,
 # and you find out in front of an audience. Here anything outside the expected
 # codes aborts.
+#
+# Run it as many times as you like: see ensure() for why that needs more than
+# a list of acceptable status codes.
 
 set -euo pipefail
 
@@ -67,6 +70,35 @@ req() {
   fail "unexpected status $code (accepted: ${accept[*]})"
 }
 
+# ensure RESOURCE COLLECTION BODY [CONTENT_TYPE]
+#
+# Create it if it is absent, bring it into line if it is already there.
+#
+# GeoServer has no create-or-update verb, and its conflict codes are not the
+# ones you would guess. A second POST of an existing workspace is 409, but of a
+# datastore, featuretype or style it is a bare 500 with the reason only in the
+# body -- so this script, which accepted 201 and 409 throughout, could not in
+# fact be run twice, whatever the comment on the workspace used to claim. It
+# died on the datastore, and the map came up with no reference layers at all.
+#
+# Widening the accepted codes to include 500 would have made the re-run quiet
+# and also swallowed a store that cannot reach the database, which is the one
+# failure this script exists to catch. So decide it by asking first: PUT what
+# is there, POST what is not, and still refuse anything unexpected. The PUT
+# matters on its own -- a datastore left over from a run against a different
+# POSTGRES_DB is converged onto the database we are actually using, instead of
+# being kept because something of that name happened to exist.
+ensure() {
+  local resource="$1" collection="$2" body="$3" ctype="${4:-application/json}"
+  local code
+  code=$(curl -sS -o /dev/null -w '%{http_code}' -u "$AUTH" "${GS}${resource}.json")
+  case "$code" in
+    200) req PUT  "$resource"   "$body" "$ctype" 200 201 ;;
+    404) req POST "$collection" "$body" "$ctype" 201     ;;
+    *)   fail "cannot tell whether ${resource} exists: GET returned $code" ;;
+  esac
+}
+
 echo "waiting for GeoServer at ${GS} ..."
 for i in $(seq 1 60); do
   if curl -sf -u "$AUTH" "${GS}/rest/about/version.json" >/dev/null 2>&1; then
@@ -78,12 +110,12 @@ for i in $(seq 1 60); do
 done
 
 echo "creating workspace ${WS} ..."
-# 409 means it already exists — re-running this script must be safe.
-req POST "/rest/workspaces" "{\"workspace\":{\"name\":\"${WS}\"}}" \
-    "application/json" 201 409
+ensure "/rest/workspaces/${WS}" "/rest/workspaces" \
+    "{\"workspace\":{\"name\":\"${WS}\"}}"
 
 echo "creating PostGIS datastore ${STORE} ..."
-req POST "/rest/workspaces/${WS}/datastores" "{
+ensure "/rest/workspaces/${WS}/datastores/${STORE}" \
+       "/rest/workspaces/${WS}/datastores" "{
   \"dataStore\": {
     \"name\": \"${STORE}\",
     \"connectionParameters\": {
@@ -99,14 +131,15 @@ req POST "/rest/workspaces/${WS}/datastores" "{
       ]
     }
   }
-}" "application/json" 201 409
+}"
 
 PUBLISHED=()
 
 publish() {  # table title
   echo "publishing layer $1 ..."
   PUBLISHED+=("$1")
-  req POST "/rest/workspaces/${WS}/datastores/${STORE}/featuretypes" "{
+  ensure "/rest/workspaces/${WS}/datastores/${STORE}/featuretypes/$1" \
+         "/rest/workspaces/${WS}/datastores/${STORE}/featuretypes" "{
     \"featureType\": {
       \"name\": \"$1\",
       \"nativeName\": \"$1\",
@@ -114,7 +147,7 @@ publish() {  # table title
       \"srs\": \"EPSG:4326\",
       \"enabled\": true
     }
-  }" "application/json" 201 409
+  }"
 }
 
 publish "mine_boundary"    "Coal Mine Lease Boundaries"
@@ -160,9 +193,8 @@ SLD
 
 install_style() {  # name fill stroke opacity
   echo "installing style $1 ..."
-  req POST "/rest/workspaces/${WS}/styles" \
-      "{\"style\":{\"name\":\"$1\",\"filename\":\"$1.sld\"}}" \
-      "application/json" 201 409
+  ensure "/rest/workspaces/${WS}/styles/$1" "/rest/workspaces/${WS}/styles" \
+      "{\"style\":{\"name\":\"$1\",\"filename\":\"$1.sld\"}}"
   req PUT "/rest/workspaces/${WS}/styles/$1" "$(sld_poly "$1" "$2" "$3" "$4")" \
       "application/vnd.ogc.sld+xml" 200 201
 }
@@ -195,10 +227,15 @@ caps=$(curl -sf -u "$AUTH" \
 
 # Every layer this script published, not a hand-picked four. A fixed subset
 # certifies the layers it names and says nothing about the rest.
+# Matched on a variable rather than piped into grep -q: with pipefail set, the
+# early exit of grep -q on a match leaves the left-hand side of the pipe with a
+# broken pipe, and the pipeline then reports the failure of a successful match.
+# demo.sh had precisely this bug and claimed these layers were missing.
 for layer in "${PUBLISHED[@]}"; do
-  echo "$caps" | grep -q "${WS}:${layer}" \
-    || fail "layer ${layer} is missing from the WFS capabilities document"
-  echo "  ok  ${WS}:${layer}"
+  case "$caps" in
+    *"${WS}:${layer}"*) echo "  ok  ${WS}:${layer}" ;;
+    *) fail "layer ${layer} is missing from the WFS capabilities document" ;;
+  esac
 done
 
 echo

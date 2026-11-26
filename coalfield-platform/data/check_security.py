@@ -495,6 +495,65 @@ def main():
             check(f"the application role cannot rewrite {label}", False,
                   f"refused, but not as expected: {type(e).__name__}: {e}")
 
+    # ---- 7c. the protected-conflict cache (D17) ----------------------
+    #
+    # THIS SECTION IS THE WHOLE PROTECTION FOR THAT VIEW. db/11 moved the
+    # spatial join into a materialized view computed by the owner, because
+    # RLS made the index unusable and the query cost 1,350 ms instead of 40.
+    # A materialized view cannot carry row-level security, so the policies
+    # that used to protect it were replaced by two lines inside a SECURITY
+    # DEFINER function. If those two lines are wrong, every district sees
+    # every conflict and nothing else would notice.
+    try:
+        with app.transaction():
+            cur = scoped(app, "all", "", "true")
+            cur.execute("SELECT count(*) FROM spatial.mv_protected_conflict")
+        check("the conflict cache is not readable by the application role",
+              False, "a direct SELECT succeeded. 04_security.sql's ALTER "
+                     "DEFAULT PRIVILEGES grants SELECT on anything added to "
+                     "this schema, so the cache was readable the moment it "
+                     "was created; db/11 revokes it and this is why.")
+    except psycopg.errors.InsufficientPrivilege:
+        check("the conflict cache is not readable by the application role", True)
+    except Exception as e:                                  # noqa: BLE001
+        check("the conflict cache is not readable by the application role",
+              False, f"refused, but not as a privilege error: "
+                     f"{type(e).__name__}: {e}")
+
+    def conflicts(scope, districts, sensitive):
+        with app.transaction():
+            cur = scoped(app, scope, districts, sensitive)
+            cur.execute("SELECT count(*), "
+                        "count(*) FILTER (WHERE layer_type = 'eco_sensitive') "
+                        "FROM spatial.v_protected_conflict")
+            return cur.fetchone()
+
+    all_total, all_eco = conflicts("all", "", "true")
+    check(f"an all-scope session reads the cache through the function "
+          f"({all_total} conflicts)", all_total > 0,
+          "the function returns nothing at all, so the view is broken rather "
+          "than merely safe")
+    check("and sees eco-sensitive conflicts with clearance", all_eco > 0,
+          "there are eco-sensitive reference layers in the seed; if none "
+          "appear here the clearance branch is unreachable and the check "
+          "below proves nothing")
+
+    d_total, _d_eco = conflicts("district", str(district_id), "true")
+    check(f"a district session sees fewer conflicts ({d_total} of {all_total})",
+          0 < d_total < all_total,
+          "the cache is not filtered by jurisdiction")
+
+    _n_total, n_eco = conflicts("district", str(district_id), "false")
+    check("and without clearance sees no eco-sensitive conflict at all",
+          n_eco == 0,
+          f"{n_eco} eco-sensitive rows reached an uncleared session. "
+          f"Reporting a mine's distance from an eco-sensitive zone tells an "
+          f"officer where the zone is.")
+
+    unscoped_total, _ = conflicts("none", "", "false")
+    check("an unscoped session reads no conflicts", unscoped_total == 0,
+          unscoped_total)
+
     # ---- 7. the audit log ---------------------------------------------
     with app.transaction():
         cur = scoped(app, "all", "", "true")
@@ -540,7 +599,7 @@ def main():
     # Leave the database as found: the appended row is real audit history, so
     # it stays. Nothing else was committed.
     print()
-    if checks < 41:
+    if checks < 47:
         print(f"FAILED - only {checks} checks ran; this file should assert far more")
         return 1
     if failures:
